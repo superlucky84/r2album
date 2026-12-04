@@ -1,6 +1,7 @@
 export type UserRole = 'admin' | 'viewer';
 export type UserApprovalStatus = 'pending' | 'approved' | 'rejected';
 export type MediaType = 'image' | 'video';
+export type ImageSortOrder = 'taken_desc' | 'size_desc';
 
 export interface AuthUser {
   email: string;
@@ -80,6 +81,7 @@ export interface ImageItem {
   uploadedAt: number;
   width: number;
   height: number;
+  sizeBytes?: number;
   thumbUrl: string;
   displayUrl: string;
 }
@@ -92,6 +94,7 @@ export interface FrameItem {
   takenAt: number;
   width: number;
   height: number;
+  sizeBytes?: number;
   thumbUrl: string;
   displayUrl: string;
 }

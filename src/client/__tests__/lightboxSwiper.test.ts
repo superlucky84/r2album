@@ -7,6 +7,7 @@ import {
   createWheelStepController,
   decideSwipeDirection,
   isDragIgnoredTarget,
+  isVideoControlBarTarget,
   resolveDragDirection,
 } from '../lib/lightboxSwiper';
 
@@ -99,15 +100,24 @@ describe('lightboxSwiper physics & gesture helpers (DC-19)', () => {
     expect(wheel.consume(-22, 0, 1750)).toBe('prev');
   });
 
-  it('ignores drags starting inside interactive controls like video or buttons', () => {
+  it('ignores drags on buttons and bottom video control zone, while allowing upper video swipes', () => {
     const container = document.createElement('div');
     const video = document.createElement('video');
     const button = document.createElement('button');
     const img = document.createElement('img');
     container.append(video, button, img);
 
-    expect(isDragIgnoredTarget(video, undefined, container)).toBe(true);
     expect(isDragIgnoredTarget(button, undefined, container)).toBe(true);
     expect(isDragIgnoredTarget(img, undefined, container)).toBe(false);
+    expect(isDragIgnoredTarget(video, undefined, container)).toBe(false);
+
+    video.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 500, left: 0, right: 300, width: 300, height: 400 }) as DOMRect;
+    // Bottom 64px control zone -> ignored
+    expect(isVideoControlBarTarget(video, 470)).toBe(true);
+    expect(isVideoControlBarTarget(video, 436)).toBe(true);
+    // Upper/middle video surface -> swipeable
+    expect(isVideoControlBarTarget(video, 300)).toBe(false);
+    expect(isVideoControlBarTarget(img, 470)).toBe(false);
   });
 });

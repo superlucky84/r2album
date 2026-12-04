@@ -223,6 +223,14 @@ describe('Worker Video Upload, Range Streaming & MediaType Filter API', () => {
     ).json()) as ImagesRangeResponse;
     expect(videosOnly.total).toBe(1);
     expect(videosOnly.items[0].id).toBe(videoId);
+    expect(videosOnly.items[0].sizeBytes).toBeGreaterThan(mp4Bytes.byteLength);
+
+    // Sort by size_desc puts the larger item first
+    const bySize = (await (
+      await app.request('/api/images?sort=size_desc', { headers: viewerHeaders }, env)
+    ).json()) as ImagesRangeResponse;
+    expect(bySize.items).toHaveLength(2);
+    expect((bySize.items[0].sizeBytes ?? 0) >= (bySize.items[1].sizeBytes ?? 0)).toBe(true);
 
     const frameAll = (await (
       await app.request('/api/images/ids', { headers: viewerHeaders }, env)

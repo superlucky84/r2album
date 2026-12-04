@@ -6,6 +6,7 @@ import type {
   FiltersResponse,
   FrameIdsResponse,
   ImageItem,
+  ImageSortOrder,
   ImagesRangeResponse,
   MediaType,
   UserApprovalStatus,
@@ -54,6 +55,7 @@ export interface FetchImagesParams {
   tag?: string;
   year?: number;
   mediaType?: MediaType;
+  sort?: ImageSortOrder;
   hasExifDate?: boolean;
   tzOffset?: number;
 }
@@ -101,6 +103,9 @@ export function fetchImages(
   }
   if (params.mediaType) {
     query.set('mediaType', params.mediaType);
+  }
+  if (params.sort && params.sort !== 'taken_desc') {
+    query.set('sort', params.sort);
   }
   if (typeof params.hasExifDate === 'boolean') {
     query.set('hasExifDate', String(params.hasExifDate));

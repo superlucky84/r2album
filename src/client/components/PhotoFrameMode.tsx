@@ -66,6 +66,7 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
   const containerRef = ref<HTMLDivElement | null>(null);
   const videoARef = ref<HTMLVideoElement | null>(null);
   const videoBRef = ref<HTMLVideoElement | null>(null);
+  const videoProgressFillRef = ref<HTMLDivElement | null>(null);
 
   const loading = state<boolean>(true, renew);
   const loadError = state<string | null>(null, renew);
@@ -157,9 +158,32 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
     }
   };
 
+  const setVideoProgressPercent = (percent: number) => {
+    const fill = videoProgressFillRef.value;
+    if (!fill) return;
+    const clamped = Math.min(100, Math.max(0, percent));
+    fill.style.width = `${clamped.toFixed(2)}%`;
+  };
+
+  const handleVideoTimeUpdate = (layer: 'A' | 'B') => {
+    if (disposed || activeLayer.value !== layer) return;
+    const el = getLayerVideoEl(layer);
+    const item = layer === 'A' ? layerA.value : layerB.value;
+    if (!el || !item) return;
+    const duration =
+      Number.isFinite(el.duration) && el.duration > 0
+        ? el.duration
+        : item.durationMs > 0
+          ? item.durationMs / 1000
+          : 0;
+    if (duration <= 0) return;
+    setVideoProgressPercent((el.currentTime / duration) * 100);
+  };
+
   const playLayerVideoIfPlaying = (layer: 'A' | 'B') => {
     const el = getLayerVideoEl(layer);
     if (!el) return;
+    el.loop = items.length <= 1;
     if (!playing.value || activeLayer.value !== layer) {
       pauseLayerVideo(layer);
       return;
@@ -250,6 +274,7 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
 
       if (isVideo) {
         clearAdvanceTimer();
+        setVideoProgressPercent(0);
       } else {
         scheduleNextAdvance();
       }
@@ -261,6 +286,7 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
 
   const handleVideoEnded = (layer: 'A' | 'B') => {
     if (disposed || activeLayer.value !== layer) return;
+    setVideoProgressPercent(100);
     if (!playing.value || items.length <= 1) return;
     void transitionToDirection(1);
   };
@@ -540,9 +566,10 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
                       muted
                       playsInline
                       {...(playing.value && activeLayer.value === 'A' ? { autoplay: true } : {})}
-                      loop={totalCount.value <= 1}
+                      {...(totalCount.value <= 1 ? { loop: true } : {})}
                       preload="auto"
                       onLoadedData={() => handleVideoLoadedData('A')}
+                      onTimeUpdate={() => handleVideoTimeUpdate('A')}
                       onEnded={() => handleVideoEnded('A')}
                       onError={() => handleVideoError('A')}
                       class="max-h-full max-w-full object-contain"
@@ -581,9 +608,10 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
                       muted
                       playsInline
                       {...(playing.value && activeLayer.value === 'B' ? { autoplay: true } : {})}
-                      loop={totalCount.value <= 1}
+                      {...(totalCount.value <= 1 ? { loop: true } : {})}
                       preload="auto"
                       onLoadedData={() => handleVideoLoadedData('B')}
+                      onTimeUpdate={() => handleVideoTimeUpdate('B')}
                       onEnded={() => handleVideoEnded('B')}
                       onError={() => handleVideoError('B')}
                       class="max-h-full max-w-full object-contain"
@@ -663,6 +691,21 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
                 재시도
               </button>
             )}
+          </div>
+        )}
+
+        {/* Subtle bottom progress line while playing a video slide */}
+        {activeItem?.mediaType === 'video' && (
+          <div
+            data-testid="frame-video-progress"
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-x-0 bottom-0 z-40 h-[3px] bg-white/15"
+          >
+            <div
+              ref={videoProgressFillRef}
+              data-testid="frame-video-progress-fill"
+              class="h-full w-0 bg-white/75 transition-[width] duration-200 ease-linear"
+            />
           </div>
         )}
 

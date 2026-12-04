@@ -135,6 +135,7 @@ describe('LightboxModal component', () => {
       uploadedAt: new Date(2026, 4, 12, 9, 5).getTime(),
       width: 960,
       height: 540,
+      sizeBytes: 12_582_912, // 12 MB
       thumbUrl: '/api/media/thumb/vid-2',
       displayUrl: '/api/media/video/vid-2',
     };
@@ -208,12 +209,24 @@ describe('LightboxModal component', () => {
     const videoEl = screen.getByTestId('lightbox-video') as HTMLVideoElement;
     expect(videoEl.getAttribute('src')).toBe('/api/media/video/vid-2');
     expect(screen.getByTestId('lightbox-duration').textContent).toContain('1:35');
+    expect(screen.getByTestId('lightbox-size').textContent).toContain('12.0 MB');
 
+    videoEl.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 500, left: 0, right: 360, width: 360, height: 400 }) as DOMRect;
+
+    // Drag inside bottom 64px native control bar is ignored
     await act(() => {
-      fireEvent.touchStart(videoEl, { touches: [{ clientX: 100, clientY: 100 }] });
-      fireEvent.touchEnd(videoEl, { changedTouches: [{ clientX: 260, clientY: 100 }] });
+      fireEvent.touchStart(videoEl, { touches: [{ clientX: 100, clientY: 480 }] });
+      fireEvent.touchEnd(videoEl, { changedTouches: [{ clientX: 260, clientY: 480 }] });
     });
     expect(onNavVideo).not.toHaveBeenCalled();
+
+    // Swipe on upper/middle video frame navigates cleanly
+    await act(() => {
+      fireEvent.touchStart(videoEl, { touches: [{ clientX: 100, clientY: 250 }] });
+      fireEvent.touchEnd(videoEl, { changedTouches: [{ clientX: 260, clientY: 252 }] });
+    });
+    expect(onNavVideo).toHaveBeenCalledWith(1);
   });
 
   it('recovers wheel navigation after closing mid-drag and remounts video element on video-to-video navigation', async () => {

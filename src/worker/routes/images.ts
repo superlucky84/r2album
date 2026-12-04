@@ -7,6 +7,7 @@ import type {
   FrameIdsResponse,
   FrameItem,
   ImageItem,
+  ImageSortOrder,
   ImagesRangeResponse,
   MediaType,
   TagSummary,
@@ -26,6 +27,8 @@ interface ImageDbRow {
   uploaded_at: number;
   width: number;
   height: number;
+  display_bytes?: number | null;
+  thumb_bytes?: number | null;
 }
 
 interface FrameDbRow {
@@ -159,6 +162,11 @@ function parseOptionalMediaType(raw: string | undefined): MediaType | undefined 
   return undefined;
 }
 
+function parseSortOrder(raw: string | undefined): ImageSortOrder {
+  if (raw?.trim().toLowerCase() === 'size_desc') return 'size_desc';
+  return 'taken_desc';
+}
+
 function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
@@ -282,6 +290,7 @@ export function createImageRoutes() {
     const hasExifDate = parseOptionalBool(c.req.query('hasExifDate'));
     const year = parseOptionalYear(c.req.query('year'));
     const mediaType = parseOptionalMediaType(c.req.query('mediaType'));
+    const sortOrder = parseSortOrder(c.req.query('sort'));
     const tzOffsetMinutes = parseTzOffsetMinutes(c.req.query('tzOffset'));
     const includeYears = offset === 0 || parseOptionalBool(c.req.query('includeYears')) === true;
 
@@ -325,14 +334,20 @@ export function createImageRoutes() {
       }
     }
 
+    const orderBySql =
+      sortOrder === 'size_desc'
+        ? 'ORDER BY (i.display_bytes + i.thumb_bytes) DESC, i.taken_at DESC, i.id DESC'
+        : 'ORDER BY i.taken_at DESC, i.id DESC';
+
     const { results } = await db
       .prepare(
         `SELECT i.id, i.media_type, i.duration_ms, i.album_id, a.name AS album_name, i.caption,
-                i.taken_at, i.has_exif_date, i.uploaded_at, i.width, i.height
+                i.taken_at, i.has_exif_date, i.uploaded_at, i.width, i.height,
+                i.display_bytes, i.thumb_bytes
          FROM images i
          LEFT JOIN albums a ON a.id = i.album_id
          ${whereSql}
-         ORDER BY i.taken_at DESC, i.id DESC
+         ${orderBySql}
          LIMIT ? OFFSET ?`
       )
       .bind(...binds, limit, offset)
@@ -360,6 +375,7 @@ export function createImageRoutes() {
         uploadedAt: Number(row.uploaded_at),
         width: Number(row.width),
         height: Number(row.height),
+        sizeBytes: Number(row.display_bytes ?? 0) + Number(row.thumb_bytes ?? 0),
         thumbUrl: urls.thumbUrl,
         displayUrl: urls.displayUrl,
       };

@@ -376,4 +376,46 @@ describe('ImageManageTable component', () => {
     });
     expect(screen.getByTestId('manage-success').textContent).toContain('촬영일을');
   });
+
+  it('sorts by size_desc and displays item file sizes in the table', async () => {
+    const requestedUrls: string[] = [];
+    const sizedItems: ImageItem[] = [
+      { ...SAMPLE_ITEMS[0], sizeBytes: 350_000 },
+      {
+        ...SAMPLE_ITEMS[1],
+        mediaType: 'video',
+        durationMs: 65_000,
+        sizeBytes: 15_728_640, // 15 MB
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      requestedUrls.push(url);
+      if (url.startsWith('/api/images')) {
+        const sorted = url.includes('sort=size_desc')
+          ? sizedItems.slice().sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0))
+          : sizedItems;
+        return new Response(
+          JSON.stringify({ total: sorted.length, offset: 0, limit: 40, items: sorted }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    render(<ImageManageTable albums={ALBUMS} tags={TAGS} />);
+    await flush();
+
+    expect(screen.getByTestId('manage-item-size-img-22222222').textContent).toBe('15.0 MB');
+
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('manage-sort-select'), {
+        target: { value: 'size_desc' },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+    expect(requestedUrls.some((u) => u.includes('sort=size_desc'))).toBe(true);
+  });
 });

@@ -233,7 +233,19 @@ describe('Phase 10 mediaType filter & PhotoFrameMode muted video playback', () =
     expect(videoEl).toBeTruthy();
     expect(videoEl.getAttribute('src')).toBe('/api/media/video/vid-1');
     expect(videoEl.muted).toBe(true);
+    // Multi-item slideshow must NOT set loop attribute (otherwise ended never fires)
+    expect(videoEl.loop).toBe(false);
+    expect(videoEl.hasAttribute('loop')).toBe(false);
     expect(screen.getByTestId('frame-layer-a').getAttribute('data-active')).toBe('true');
+
+    // Subtle video progress bar renders and updates on timeupdate
+    const progressFill = screen.getByTestId('frame-video-progress-fill') as HTMLDivElement;
+    Object.defineProperty(videoEl, 'duration', { value: 12, configurable: true });
+    Object.defineProperty(videoEl, 'currentTime', { value: 6, configurable: true });
+    await act(() => {
+      fireEvent.timeUpdate(videoEl);
+    });
+    expect(progressFill.style.width).toBe('50.00%');
 
     // Advancing timer past 5s does NOT cut off the video
     await act(async () => {
@@ -241,7 +253,7 @@ describe('Phase 10 mediaType filter & PhotoFrameMode muted video playback', () =
     });
     expect(screen.getByTestId('frame-layer-a').getAttribute('data-active')).toBe('true');
 
-    // When video fires ended, transitions to layer B (Photo 2)
+    // When video fires ended, transitions to layer B (Photo 2) and hides video progress bar
     await act(async () => {
       fireEvent.ended(videoEl);
       await Promise.resolve();
@@ -249,6 +261,7 @@ describe('Phase 10 mediaType filter & PhotoFrameMode muted video playback', () =
     });
     expect(preloadImage).toHaveBeenCalledWith('/api/media/display/img-2');
     expect(screen.getByTestId('frame-layer-b').getAttribute('data-active')).toBe('true');
+    expect(screen.queryByTestId('frame-video-progress')).toBeNull();
   });
 
   it('falls back to JPEG thumbnail when Safari canvas silently returns image/png for image/webp', async () => {

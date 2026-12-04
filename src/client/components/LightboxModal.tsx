@@ -1,6 +1,6 @@
 import { mount, mountCallback, ref } from 'lithent';
 import type { ImageItem } from '@/shared/types';
-import { formatDateTime, formatDuration } from '@/client/lib/format';
+import { formatBytes, formatDateTime, formatDuration } from '@/client/lib/format';
 import {
   type DragAxis,
   SWIPE_TRANSITION_MS,
@@ -9,6 +9,7 @@ import {
   createWheelStepController,
   decideSwipeDirection,
   isDragIgnoredTarget,
+  isVideoControlBarTarget,
   resolveDragDirection,
 } from '@/client/lib/lightboxSwiper';
 
@@ -252,6 +253,16 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
 
     if (Math.abs(finalOffset) > 4) {
       suppressBackdropClickUntil = Date.now() + 250;
+      if (typeof window !== 'undefined') {
+        const suppressClickOnce = (ev: MouseEvent) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        };
+        window.addEventListener('click', suppressClickOnce, { capture: true, once: true });
+        setTimeout(() => {
+          window.removeEventListener('click', suppressClickOnce, { capture: true });
+        }, 250);
+      }
     }
 
     if (axis !== 'x') {
@@ -276,9 +287,9 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
 
   const handleTouchStart = (e: TouchEvent) => {
     if (!latestProps.open || e.touches.length !== 1) return;
-    if (isDragIgnoredTarget(e.target)) return;
     const touch = e.touches[0];
     if (!touch) return;
+    if (isDragIgnoredTarget(e.target) || isVideoControlBarTarget(e.target, touch.clientY)) return;
     startDrag(touch.clientX, touch.clientY, true);
   };
 
@@ -321,9 +332,15 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
 
   const handleMouseDown = (e: MouseEvent) => {
     if (!latestProps.open || e.button !== 0) return;
-    if (isDragIgnoredTarget(e.target)) return;
-    e.preventDefault();
-    startDrag(e.clientX, e.clientY, false);
+    if (isDragIgnoredTarget(e.target) || isVideoControlBarTarget(e.target, e.clientY)) return;
+    const targetEl = e.target as Partial<Element> | null;
+    const startedOnVideo = Boolean(
+      targetEl && typeof targetEl.closest === 'function' && targetEl.closest('video')
+    );
+    if (!startedOnVideo) {
+      e.preventDefault();
+    }
+    startDrag(e.clientX, e.clientY, startedOnVideo);
     if (!mouseListenersBound && typeof window !== 'undefined') {
       mouseListenersBound = true;
       window.addEventListener('mousemove', handleWindowMouseMove);
@@ -606,6 +623,11 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
                   {item.mediaType === 'video' && item.durationMs > 0 && (
                     <span data-testid="lightbox-duration" class="text-neutral-400">
                       동영상 {formatDuration(item.durationMs)}
+                    </span>
+                  )}
+                  {item.mediaType === 'video' && (item.sizeBytes ?? 0) > 0 && (
+                    <span data-testid="lightbox-size" class="text-neutral-400">
+                      {formatBytes(item.sizeBytes!)}
                     </span>
                   )}
                 </div>

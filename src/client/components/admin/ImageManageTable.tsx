@@ -6,7 +6,13 @@ import {
   CAPTION_MAX_LENGTH,
   CHUNK_SIZE,
 } from '@/shared/constants';
-import type { AlbumSummary, ImageItem, MediaType, TagSummary } from '@/shared/types';
+import type {
+  AlbumSummary,
+  ImageItem,
+  ImageSortOrder,
+  MediaType,
+  TagSummary,
+} from '@/shared/types';
 import {
   bulkDeleteAdminImages,
   bulkUpdateAdminImages,
@@ -15,6 +21,7 @@ import {
   updateAdminImage,
 } from '@/client/api/admin';
 import {
+  formatBytes,
   formatDateTime,
   formatDuration,
   fromDateTimeLocalValue,
@@ -57,6 +64,7 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
   const filterTag = state<string>('', renew);
   const filterExifDate = state<'' | 'false' | 'true'>('', renew);
   const filterMediaType = state<'' | MediaType>('', renew);
+  const sortOrder = state<ImageSortOrder>('taken_desc', renew);
   const searchQuery = state<string>('', renew);
   const loading = state<boolean>(false, renew);
   const errorMessage = state<string | null>(null, renew);
@@ -85,6 +93,7 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
         albumId: filterAlbumId.value || undefined,
         tag: filterTag.value || undefined,
         mediaType: filterMediaType.value || undefined,
+        sort: sortOrder.value,
         hasExifDate: filterExifDate.value === '' ? undefined : filterExifDate.value === 'true',
       });
       if (seq !== requestSeq) return;
@@ -113,12 +122,14 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
     nextAlbum: string,
     nextTag: string,
     nextExif: '' | 'false' | 'true' = filterExifDate.value,
-    nextMedia: '' | MediaType = filterMediaType.value
+    nextMedia: '' | MediaType = filterMediaType.value,
+    nextSort: ImageSortOrder = sortOrder.value
   ) => {
     filterAlbumId.value = nextAlbum;
     filterTag.value = nextTag;
     filterExifDate.value = nextExif;
     filterMediaType.value = nextMedia;
+    sortOrder.value = nextSort;
     selectedIds.value = [];
     editDraft.value = null;
     void loadImages(0, pageSize.value);
@@ -444,6 +455,25 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
               <option value="video">동영상만 보기</option>
             </select>
 
+            <select
+              aria-label="정렬 기준"
+              data-testid="manage-sort-select"
+              value={sortOrder.value}
+              onChange={(e: Event) =>
+                handleFilterChange(
+                  filterAlbumId.value,
+                  filterTag.value,
+                  filterExifDate.value,
+                  filterMediaType.value,
+                  (e.target as HTMLSelectElement).value as ImageSortOrder
+                )
+              }
+              class="rounded-xl border border-neutral-700 bg-neutral-950 px-3 py-2 text-xs text-white focus:border-neutral-500 focus:outline-none"
+            >
+              <option value="taken_desc">최신 촬영일순</option>
+              <option value="size_desc">용량 큰 순</option>
+            </select>
+
             <input
               type="search"
               aria-label="이미지 검색"
@@ -728,6 +758,18 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
                         <div class="mt-1 text-[11px] text-neutral-500">
                           {item.width}×{item.height}
                         </div>
+                        {(item.sizeBytes ?? 0) > 0 && (
+                          <div
+                            data-testid={`manage-item-size-${item.id}`}
+                            class={
+                              item.mediaType === 'video'
+                                ? 'text-[11px] font-medium text-sky-300'
+                                : 'text-[11px] text-neutral-400'
+                            }
+                          >
+                            {formatBytes(item.sizeBytes!)}
+                          </div>
+                        )}
                       </td>
 
                       <td class="min-w-[260px] px-3 py-3">

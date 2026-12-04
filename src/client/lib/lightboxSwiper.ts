@@ -21,7 +21,8 @@ export const WHEEL_GESTURE_GAP = 150;
 export const WHEEL_RAMP_GUARD = 200;
 
 export const DEFAULT_DRAG_IGNORE_SELECTOR =
-  'video, button, input, select, textarea, a, [data-swiper-ignore]';
+  'button, input, select, textarea, a, [data-swiper-ignore]';
+export const VIDEO_CONTROLS_BOTTOM_PX = 64;
 
 export type DragAxis = 'x' | 'y' | null;
 export type SwipeAction = 'prev' | 'next' | 'stay';
@@ -125,6 +126,29 @@ export function isDragIgnoredTarget(
     return boundary.contains(match);
   }
   return true;
+}
+
+/**
+ * Returns true when a touch/pointer starts inside the bottom native control bar zone
+ * of a `<video>` element (~64px), allowing native scrubbing & play/fullscreen controls
+ * while keeping the upper/middle video surface swipeable like photos.
+ */
+export function isVideoControlBarTarget(
+  target: EventTarget | null,
+  clientY: number,
+  bottomZonePx: number = VIDEO_CONTROLS_BOTTOM_PX
+): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const maybeNode = target as Partial<Node> & { parentElement?: Element | null };
+  const element =
+    maybeNode.nodeType === 1 ? (target as Element) : (maybeNode.parentElement ?? null);
+  if (!element || typeof element.closest !== 'function') return false;
+  const videoEl = element.closest('video');
+  if (!videoEl || typeof videoEl.getBoundingClientRect !== 'function') return false;
+  const rect = videoEl.getBoundingClientRect();
+  if (rect.height <= 0) return false;
+  const effectiveZone = Math.min(bottomZonePx, rect.height * 0.4);
+  return rect.bottom - clientY <= effectiveZone;
 }
 
 interface WheelFlowState {

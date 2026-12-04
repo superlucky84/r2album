@@ -111,7 +111,8 @@ async function loadImageItemById(db: D1Database, id: string): Promise<ImageItem 
   const row = await db
     .prepare(
       `SELECT i.id, i.media_type, i.duration_ms, i.album_id, a.name AS album_name, i.caption,
-              i.taken_at, i.has_exif_date, i.uploaded_at, i.width, i.height
+              i.taken_at, i.has_exif_date, i.uploaded_at, i.width, i.height,
+              i.display_bytes, i.thumb_bytes
        FROM images i
        LEFT JOIN albums a ON a.id = i.album_id
        WHERE i.id = ?`
@@ -129,6 +130,8 @@ async function loadImageItemById(db: D1Database, id: string): Promise<ImageItem 
       uploaded_at: number;
       width: number;
       height: number;
+      display_bytes?: number | null;
+      thumb_bytes?: number | null;
     }>();
 
   if (!row) return null;
@@ -149,6 +152,7 @@ async function loadImageItemById(db: D1Database, id: string): Promise<ImageItem 
     uploadedAt: Number(row.uploaded_at),
     width: Number(row.width),
     height: Number(row.height),
+    sizeBytes: Number(row.display_bytes ?? 0) + Number(row.thumb_bytes ?? 0),
     thumbUrl: urls.thumbUrl,
     displayUrl: urls.displayUrl,
   };
