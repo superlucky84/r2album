@@ -42,16 +42,27 @@ export const GalleryView = mount<GalleryViewProps>((renew, initialProps) => {
     void store.setFilter(next);
   };
 
+  const ensureLightboxNeighbors = (index: number) => {
+    const snap = store.getSnapshot();
+    void store.ensureIndex(index);
+    if (index > 0) {
+      void store.ensureIndex(index - 1);
+    }
+    if (index + 1 < snap.total) {
+      void store.ensureIndex(index + 1);
+    }
+  };
+
   const handleOpenLightbox = (index: number) => {
     lightboxIndex.value = index;
-    void store.ensureIndex(index);
+    ensureLightboxNeighbors(index);
   };
 
   const handleNavigateLightbox = (nextIndex: number) => {
     const snap = store.getSnapshot();
     if (nextIndex < 0 || nextIndex >= snap.total) return;
     lightboxIndex.value = nextIndex;
-    void store.ensureIndex(nextIndex);
+    ensureLightboxNeighbors(nextIndex);
   };
 
   const openFrameModeWithFilter = (targetFilter: GalleryFilter) => {
@@ -92,7 +103,10 @@ export const GalleryView = mount<GalleryViewProps>((renew, initialProps) => {
     latestProps = props;
     const snap = store.getSnapshot();
     const hasFilter =
-      snap.filter.albumId !== null || snap.filter.tag !== null || snap.filter.year !== null;
+      snap.filter.albumId !== null ||
+      snap.filter.tag !== null ||
+      snap.filter.year !== null ||
+      snap.filter.mediaType !== null;
     const openIndex = lightboxIndex.value;
     const activeFrameFilter = frameModeFilter.value;
 
@@ -104,8 +118,10 @@ export const GalleryView = mount<GalleryViewProps>((renew, initialProps) => {
       const parts: string[] = [];
       if (albumName) parts.push(albumName);
       if (f.year !== null && f.year !== undefined) parts.push(`${f.year}년`);
+      if (f.mediaType === 'image') parts.push('사진만');
+      if (f.mediaType === 'video') parts.push('동영상만');
       if (f.tag) parts.push(`#${f.tag}`);
-      return parts.length > 0 ? parts.join(' · ') : '전체 사진';
+      return parts.length > 0 ? parts.join(' · ') : '전체 미디어';
     };
 
     return (
@@ -117,13 +133,19 @@ export const GalleryView = mount<GalleryViewProps>((renew, initialProps) => {
           selectedAlbumId={snap.filter.albumId}
           selectedTag={snap.filter.tag}
           selectedYear={snap.filter.year}
+          selectedMediaType={snap.filter.mediaType}
           filteredTotal={snap.total}
           totalAllImages={snap.totalAllImages}
+          totalPhotos={snap.totalPhotos}
+          totalVideos={snap.totalVideos}
           isAdmin={props.isAdmin}
           onSelectAlbum={(albumId) => applyFilter({ albumId })}
           onSelectTag={(tag) => applyFilter({ tag })}
           onSelectYear={(year) => applyFilter({ year })}
-          onClearFilters={() => applyFilter({ albumId: null, tag: null, year: null })}
+          onSelectMediaType={(mediaType) => applyFilter({ mediaType })}
+          onClearFilters={() =>
+            applyFilter({ albumId: null, tag: null, year: null, mediaType: null })
+          }
           onEnterFrameMode={handleEnterFrameMode}
           onGoAdmin={props.onGoAdmin}
         />
@@ -179,7 +201,9 @@ export const GalleryView = mount<GalleryViewProps>((renew, initialProps) => {
               {hasFilter && (
                 <button
                   type="button"
-                  onClick={() => applyFilter({ albumId: null, tag: null, year: null })}
+                  onClick={() =>
+                    applyFilter({ albumId: null, tag: null, year: null, mediaType: null })
+                  }
                   class="rounded-xl border border-neutral-700 bg-neutral-800 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700"
                 >
                   필터 초기화

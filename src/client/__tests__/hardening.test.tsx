@@ -20,6 +20,8 @@ function makeBatch(prefix: string, offset: number, limit: number, total: number)
     const idx = offset + i;
     return {
       id: `${prefix}-${idx}`,
+      mediaType: 'image',
+      durationMs: 0,
       albumId: null,
       albumName: null,
       caption: `${prefix} photo ${idx}`,
@@ -211,10 +213,13 @@ describe('Phase 7 Stress & Error Recovery Hardening', () => {
           items: [
             {
               id: 'solo-1',
+              mediaType: 'image',
+              durationMs: 0,
               caption: 'Single Photo',
               takenAt: 1_700_000_000_000,
               width: 1600,
               height: 1200,
+              thumbUrl: '/api/media/thumb/solo-1',
               displayUrl: '/api/media/display/solo-1',
             },
           ],
@@ -245,10 +250,13 @@ describe('Phase 7 Stress & Error Recovery Hardening', () => {
 
     const items = [0, 1, 2, 3].map((i) => ({
       id: `rec-${i}`,
+      mediaType: 'image' as const,
+      durationMs: 0,
       caption: `Photo ${i}`,
       takenAt: 1_700_000_000_000 + i * 1000,
       width: 1600,
       height: 1200,
+      thumbUrl: `/api/media/thumb/rec-${i}`,
       displayUrl: `/api/media/display/rec-${i}`,
     }));
 

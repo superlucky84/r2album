@@ -4,6 +4,7 @@ import type {
   FiltersResponse,
   ImageItem,
   ImagesRangeResponse,
+  MediaType,
   TagSummary,
   YearGroupSummary,
 } from '@/shared/types';
@@ -13,6 +14,7 @@ export interface GalleryFilter {
   albumId: string | null;
   tag: string | null;
   year?: number | null;
+  mediaType?: MediaType | null;
 }
 
 export interface GallerySnapshot {
@@ -20,12 +22,15 @@ export interface GallerySnapshot {
     albumId: string | null;
     tag: string | null;
     year: number | null;
+    mediaType: MediaType | null;
   };
   albums: AlbumSummary[];
   tags: TagSummary[];
   availableYears: YearGroupSummary[];
   years: YearGroupSummary[];
   totalAllImages: number;
+  totalPhotos: number;
+  totalVideos: number;
   total: number;
   initialLoaded: boolean;
   loadingFilters: boolean;
@@ -35,7 +40,10 @@ export interface GallerySnapshot {
 }
 
 export interface GalleryStoreDeps {
-  fetchFilters?: (signal?: AbortSignal) => Promise<FiltersResponse>;
+  fetchFilters?: (
+    params?: { mediaType?: MediaType },
+    signal?: AbortSignal
+  ) => Promise<FiltersResponse>;
   fetchImages?: (params: FetchImagesParams, signal?: AbortSignal) => Promise<ImagesRangeResponse>;
   chunkSize?: number;
 }
@@ -59,16 +67,24 @@ export function createGalleryStore(deps: GalleryStoreDeps = {}): GalleryStore {
   const doFetchImages = deps.fetchImages ?? fetchImages;
   const chunkSize = deps.chunkSize ?? CHUNK_SIZE;
 
-  let filter: { albumId: string | null; tag: string | null; year: number | null } = {
+  let filter: {
+    albumId: string | null;
+    tag: string | null;
+    year: number | null;
+    mediaType: MediaType | null;
+  } = {
     albumId: null,
     tag: null,
     year: null,
+    mediaType: null,
   };
   let albums: AlbumSummary[] = [];
   let tags: TagSummary[] = [];
   let availableYears: YearGroupSummary[] = [];
   let years: YearGroupSummary[] = [];
   let totalAllImages = 0;
+  let totalPhotos = 0;
+  let totalVideos = 0;
   let total = 0;
   let initialLoaded = false;
   let loadingFilters = false;
@@ -95,6 +111,8 @@ export function createGalleryStore(deps: GalleryStoreDeps = {}): GalleryStore {
     availableYears,
     years,
     totalAllImages,
+    totalPhotos,
+    totalVideos,
     total,
     initialLoaded,
     loadingFilters,
@@ -121,23 +139,31 @@ export function createGalleryStore(deps: GalleryStoreDeps = {}): GalleryStore {
   };
 
   const loadFilters = async () => {
+    const reqGen = generation;
     loadingFilters = true;
     notify();
     try {
-      const res = await doFetchFilters();
-      if (disposed) return;
+      const res = await doFetchFilters(
+        filter.mediaType ? { mediaType: filter.mediaType } : undefined
+      );
+      if (disposed || reqGen !== generation) return;
       albums = res.albums;
       tags = res.tags;
       if (Array.isArray(res.years)) {
         availableYears = res.years;
       }
-      totalAllImages = res.totalImages;
+      totalPhotos = res.totalPhotos ?? res.totalImages;
+      totalVideos = res.totalVideos ?? 0;
+      totalAllImages =
+        res.totalPhotos !== undefined && res.totalVideos !== undefined
+          ? res.totalPhotos + res.totalVideos
+          : res.totalImages;
     } catch (err: unknown) {
-      if (disposed) return;
+      if (disposed || reqGen !== generation) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
       error = err instanceof Error ? err.message : '필터 정보를 불러오지 못했습니다.';
     } finally {
-      if (!disposed) {
+      if (!disposed && reqGen === generation) {
         loadingFilters = false;
         notify();
       }
@@ -161,6 +187,7 @@ export function createGalleryStore(deps: GalleryStoreDeps = {}): GalleryStore {
           albumId: filter.albumId ?? undefined,
           tag: filter.tag ?? undefined,
           year: filter.year ?? undefined,
+          mediaType: filter.mediaType ?? undefined,
           ...(chunkIndex === 0 || filter.year !== null ? { tzOffset } : {}),
         },
         signal
@@ -224,21 +251,25 @@ export function createGalleryStore(deps: GalleryStoreDeps = {}): GalleryStore {
     const nextAlbumId = 'albumId' in next ? (next.albumId ?? null) : filter.albumId;
     const nextTag = 'tag' in next ? (next.tag ?? null) : filter.tag;
     const nextYear = 'year' in next ? (next.year ?? null) : filter.year;
+    const nextMediaType = 'mediaType' in next ? (next.mediaType ?? null) : filter.mediaType;
 
     if (
       nextAlbumId === filter.albumId &&
       nextTag === filter.tag &&
       nextYear === filter.year &&
+      nextMediaType === filter.mediaType &&
       initialLoaded
     ) {
       return;
     }
 
+    const mediaTypeChanged = nextMediaType !== filter.mediaType;
+
     activeController?.abort();
     activeController = new AbortController();
 
     generation += 1;
-    filter = { albumId: nextAlbumId, tag: nextTag, year: nextYear };
+    filter = { albumId: nextAlbumId, tag: nextTag, year: nextYear, mediaType: nextMediaType };
     chunks.clear();
     inFlight.clear();
     years = [];
@@ -247,6 +278,9 @@ export function createGalleryStore(deps: GalleryStoreDeps = {}): GalleryStore {
     error = null;
     notify();
 
+    if (mediaTypeChanged) {
+      void loadFilters();
+    }
     await ensureChunks([0]);
   };
 

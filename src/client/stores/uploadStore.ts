@@ -1,6 +1,11 @@
 import { UPLOAD_CONCURRENCY } from '@/shared/constants';
-import type { ImageItem } from '@/shared/types';
-import { type UploadImagePayload, uploadAdminImage } from '@/client/api/admin';
+import type { ImageItem, MediaType } from '@/shared/types';
+import {
+  type UploadImagePayload,
+  type UploadVideoPayload,
+  uploadAdminImage,
+  uploadAdminVideo,
+} from '@/client/api/admin';
 import { type ExifResult, extractExifFromFile } from '@/client/lib/exif';
 import { parseTagsInput } from '@/client/lib/format';
 import {
@@ -8,6 +13,12 @@ import {
   type ResizedImageVariants,
   resizeImageToWebpVariants,
 } from '@/client/lib/imageResize';
+import {
+  type TranscodedVideoResult,
+  type VideoTranscodeOptions,
+  isVideoFile,
+  transcodeVideoToMp4,
+} from '@/client/lib/videoTranscode';
 
 export type UploadTaskStatus = 'queued' | 'processing' | 'uploading' | 'done' | 'error';
 
@@ -15,15 +26,18 @@ export interface UploadTaskItem {
   id: string;
   file: File;
   filename: string;
+  mediaType: MediaType;
   originalBytes: number;
   albumId: string | null;
   tags: string[];
   status: UploadTaskStatus;
+  transcodeProgress: number | null;
   convertedBytes: number | null;
   displayBytes: number | null;
   thumbBytes: number | null;
   width: number | null;
   height: number | null;
+  durationMs: number | null;
   takenAt: number | null;
   hasExifDate: boolean;
   errorMessage: string | null;
@@ -33,6 +47,8 @@ export interface UploadStoreDeps {
   extractExif?: (file: Blob) => Promise<ExifResult>;
   resizeImage?: (file: Blob, options?: ResizeOptions) => Promise<ResizedImageVariants>;
   uploadImage?: (payload: UploadImagePayload) => Promise<ImageItem>;
+  transcodeVideo?: (file: Blob, options?: VideoTranscodeOptions) => Promise<TranscodedVideoResult>;
+  uploadVideo?: (payload: UploadVideoPayload) => Promise<ImageItem>;
 }
 
 export interface UploadStoreSnapshot {
@@ -69,9 +85,12 @@ export function createUploadStore(deps: UploadStoreDeps = {}): UploadStore {
   const doExtractExif = deps.extractExif ?? extractExifFromFile;
   const doResize = deps.resizeImage ?? resizeImageToWebpVariants;
   const doUpload = deps.uploadImage ?? uploadAdminImage;
+  const doTranscodeVideo = deps.transcodeVideo ?? transcodeVideoToMp4;
+  const doUploadVideo = deps.uploadVideo ?? uploadAdminVideo;
 
   let nextTaskSeq = 1;
   let activeCount = 0;
+  let activeVideoCount = 0;
   let batchHadUploads = false;
   let tasks: UploadTaskItem[] = [];
   let selectedAlbumId = '';
@@ -205,40 +224,86 @@ export function createUploadStore(deps: UploadStoreDeps = {}): UploadStore {
       updateTask(taskId, (item) => ({
         ...item,
         status: 'processing',
+        transcodeProgress: item.mediaType === 'video' ? 0 : null,
         errorMessage: null,
       }));
 
-      // 1. Extract EXIF before Canvas WebP encoding (Canvas strips EXIF)
-      const exif = await doExtractExif(task.file);
-      const resized = await doResize(task.file, { orientation: exif.orientation });
+      let created: ImageItem;
 
-      updateTask(taskId, (item) => ({
-        ...item,
-        status: 'uploading',
-        displayBytes: resized.displayBytes,
-        thumbBytes: resized.thumbBytes,
-        convertedBytes: resized.displayBytes + resized.thumbBytes,
-        width: resized.width,
-        height: resized.height,
-        takenAt: exif.takenAt,
-        hasExifDate: exif.hasExifDate,
-      }));
+      if (task.mediaType === 'video') {
+        let lastPercent = 0;
+        const transcoded = await doTranscodeVideo(task.file, {
+          onProgress: (ratio) => {
+            const pct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
+            if (pct !== lastPercent) {
+              lastPercent = pct;
+              updateTask(taskId, (item) => ({ ...item, transcodeProgress: pct }));
+            }
+          },
+        });
 
-      // 2. Upload display + thumb WebP + metadata via Worker R2 binding
-      const created = await doUpload({
-        displayBlob: resized.displayBlob,
-        thumbBlob: resized.thumbBlob,
-        metadata: {
-          originalFilename: task.filename,
-          takenAt: exif.takenAt,
-          hasExifDate: exif.hasExifDate,
+        updateTask(taskId, (item) => ({
+          ...item,
+          status: 'uploading',
+          transcodeProgress: 100,
+          displayBytes: transcoded.videoBytes,
+          thumbBytes: transcoded.thumbBytes,
+          convertedBytes: transcoded.videoBytes + transcoded.thumbBytes,
+          width: transcoded.width,
+          height: transcoded.height,
+          durationMs: transcoded.durationMs,
+          takenAt: transcoded.takenAt,
+          hasExifDate: transcoded.hasExifDate,
+        }));
+
+        created = await doUploadVideo({
+          videoBlob: transcoded.videoBlob,
+          thumbBlob: transcoded.thumbBlob,
+          metadata: {
+            originalFilename: task.filename,
+            takenAt: transcoded.takenAt,
+            hasExifDate: transcoded.hasExifDate,
+            width: transcoded.width,
+            height: transcoded.height,
+            durationMs: transcoded.durationMs,
+            albumId: task.albumId,
+            tags: task.tags,
+            caption: '',
+          },
+        });
+      } else {
+        // 1. Extract EXIF before Canvas WebP encoding (Canvas strips EXIF)
+        const exif = await doExtractExif(task.file);
+        const resized = await doResize(task.file, { orientation: exif.orientation });
+
+        updateTask(taskId, (item) => ({
+          ...item,
+          status: 'uploading',
+          displayBytes: resized.displayBytes,
+          thumbBytes: resized.thumbBytes,
+          convertedBytes: resized.displayBytes + resized.thumbBytes,
           width: resized.width,
           height: resized.height,
-          albumId: task.albumId,
-          tags: task.tags,
-          caption: '',
-        },
-      });
+          takenAt: exif.takenAt,
+          hasExifDate: exif.hasExifDate,
+        }));
+
+        // 2. Upload display + thumb WebP + metadata via Worker R2 binding
+        created = await doUpload({
+          displayBlob: resized.displayBlob,
+          thumbBlob: resized.thumbBlob,
+          metadata: {
+            originalFilename: task.filename,
+            takenAt: exif.takenAt,
+            hasExifDate: exif.hasExifDate,
+            width: resized.width,
+            height: resized.height,
+            albumId: task.albumId,
+            tags: task.tags,
+            caption: '',
+          },
+        });
+      }
 
       batchHadUploads = true;
       updateTask(taskId, (item) => ({
@@ -254,7 +319,9 @@ export function createUploadStore(deps: UploadStoreDeps = {}): UploadStore {
       const message =
         err instanceof Error && err.message
           ? err.message
-          : '이미지 변환 또는 업로드 중 오류가 발생했습니다.';
+          : task.mediaType === 'video'
+            ? '동영상 압축 또는 업로드 중 오류가 발생했습니다.'
+            : '이미지 변환 또는 업로드 중 오류가 발생했습니다.';
       updateTask(taskId, (item) => ({
         ...item,
         status: 'error',
@@ -265,14 +332,28 @@ export function createUploadStore(deps: UploadStoreDeps = {}): UploadStore {
 
   const pumpQueue = () => {
     while (activeCount < UPLOAD_CONCURRENCY) {
-      const next = tasks.find((item) => item.status === 'queued');
+      const next = tasks.find(
+        (item) => item.status === 'queued' && (item.mediaType !== 'video' || activeVideoCount < 1)
+      );
       if (!next) break;
 
+      const isVideo = next.mediaType === 'video';
       activeCount += 1;
-      updateTask(next.id, (item) => ({ ...item, status: 'processing', errorMessage: null }));
+      if (isVideo) {
+        activeVideoCount += 1;
+      }
+      updateTask(next.id, (item) => ({
+        ...item,
+        status: 'processing',
+        transcodeProgress: isVideo ? 0 : null,
+        errorMessage: null,
+      }));
 
       void runTask(next.id).finally(() => {
         activeCount -= 1;
+        if (isVideo) {
+          activeVideoCount -= 1;
+        }
         pumpQueue();
         if (activeCount === 0 && !tasks.some((item) => item.status === 'queued')) {
           syncBackgroundGuards();
@@ -295,23 +376,29 @@ export function createUploadStore(deps: UploadStoreDeps = {}): UploadStore {
     const albumId = selectedAlbumId || null;
     const tags = parseTagsInput(defaultTagsInput);
 
-    const newTasks: UploadTaskItem[] = files.map((file) => ({
-      id: `upload-${nextTaskSeq++}`,
-      file,
-      filename: file.name || 'photo',
-      originalBytes: file.size,
-      albumId,
-      tags,
-      status: 'queued',
-      convertedBytes: null,
-      displayBytes: null,
-      thumbBytes: null,
-      width: null,
-      height: null,
-      takenAt: null,
-      hasExifDate: false,
-      errorMessage: null,
-    }));
+    const newTasks: UploadTaskItem[] = files.map((file) => {
+      const mediaType: MediaType = isVideoFile(file) ? 'video' : 'image';
+      return {
+        id: `upload-${nextTaskSeq++}`,
+        file,
+        filename: file.name || (mediaType === 'video' ? 'video.mp4' : 'photo'),
+        mediaType,
+        originalBytes: file.size,
+        albumId,
+        tags,
+        status: 'queued',
+        transcodeProgress: null,
+        convertedBytes: null,
+        displayBytes: null,
+        thumbBytes: null,
+        width: null,
+        height: null,
+        durationMs: null,
+        takenAt: null,
+        hasExifDate: false,
+        errorMessage: null,
+      };
+    });
 
     tasks = [...newTasks, ...tasks];
     syncBackgroundGuards();

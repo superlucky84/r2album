@@ -7,6 +7,8 @@ function makeItems(prefix: string, offset: number, count: number): ImageItem[] {
     const id = `${prefix}-${offset + i}`;
     return {
       id,
+      mediaType: 'image',
+      durationMs: 0,
       albumId: null,
       albumName: null,
       caption: `Photo ${id}`,

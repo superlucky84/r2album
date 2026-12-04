@@ -5,7 +5,7 @@
 > **작성 규칙 (`doc-driven-designer-v1`):**
 > - 모든 Phase는 `Refs:` 라인, 진입 조건(Entry Criteria), 구현 체크리스트, 기본 테스트(Baseline Tests), 종료 조건(Exit Criteria)을 포함한다.
 > - `Files:` 블록은 계획 단계에서는 작성하지 않으며, 해당 Phase 구현 완료 시 git 상태(`git status --porcelain -uall`, `git diff --name-status`)를 기준으로 기록한다.
-> - 모든 핵심 설계 결정(`DC-1` ~ `DC-15`)이 확정되었으며, 추후 계약 변경 시 문서를 먼저 갱신한 뒤 코드를 수정한다.
+> - 모든 핵심 설계 결정(`DC-1` ~ `DC-19`)이 확정되었으며, 추후 계약 변경 시 문서를 먼저 갱신한 뒤 코드를 수정한다.
 
 ---
 
@@ -394,14 +394,120 @@ Files:
 
 ---
 
+## Phase 10 — 동영상 초절약 업로드/재생, 미디어 필터 & 액자 모드 음소거 영상: done
+
+Refs: RQ-16, RQ-17, DC-16, DC-17, DC-18, M-14, M-15
+
+### Entry Criteria
+- Phase 9 완료 및 `DC-16` ~ `DC-18` 설계 확정.
+- `mediabunny` 패키지 설치 가능(동적 import 전제).
+
+### Implementation Checklist
+- [x] **D1 마이그레이션 & 공유 타입/상수:**
+  - `migrations/0003_video_support.sql` 작성 (`images.media_type`, `duration_ms`, `mime_type`, `idx_images_media_taken_desc`).
+  - `src/shared/types.ts`, `src/shared/constants.ts`: `MediaType = 'image' | 'video'`, `VIDEO_MAX_DIMENSION = 960`, `VIDEO_TARGET_FPS = 24`, `VIDEO_BITRATE_BPS = 650_000`, `VIDEO_AUDIO_BITRATE_BPS = 64_000`, `VIDEO_MAX_BYTES = 80 * 1024 * 1024`, `ImageItem`/`FrameItem`/`FiltersResponse`/`AdminStatsResponse` 확장.
+- [x] **Worker 동영상 업로드 · Range 스트리밍 · 미디어 필터 API:**
+  - `src/worker/validation.ts`: MP4 ISO BMFF `ftyp` 매직 바이트 검증 유틸 추가.
+  - `src/worker/routes/media.ts`: `GET /api/media/video/:id` 추가 및 HTTP `Range`(`206 Partial Content`, `Accept-Ranges: bytes`, `Content-Range`, 잘못된 범위 `416`) 스트리밍 지원.
+  - `src/worker/routes/admin.ts`: `PUT /api/admin/videos/upload/:id`(O(1) 메모리 R2 스트리밍 + `ftyp` 검증 + `80 MB` 및 `9.5 GB` 하드캡 검사), `POST /api/admin/videos/complete`(R2 `head()` 검증 + 썸네일 저장 + D1 insert + 실패 시 R2 롤백), `DELETE /api/admin/videos/upload/:id`(미확정 스테이징 정리) 구현.
+  - `src/worker/routes/images.ts`: `/api/images`, `/api/images/ids`, `/api/filters`에 `?mediaType=image|video` 필터 및 `mediaType`/`durationMs`/`thumbUrl` 반환 추가.
+- [x] **클라이언트 동영상 초절약 변환 & 백그라운드 업로드:**
+  - `mediabunny` 설치 및 `src/client/lib/videoTranscode.ts` 구현(동적 `import('mediabunny')`, 540p/960px·24fps·650kbps H.264 + 64kbps 모노 AAC `faststart`, 구버전 iOS 오디오 passthrough 폴백, 촬영일 추출, 480px WebP 첫 프레임 썸네일 추출, 진행률 콜백).
+  - `src/client/api/admin.ts`, `src/client/stores/uploadStore.ts`, `src/client/components/admin/UploadDropzone.tsx`: `image/*,video/*` 파일 허용, 영상 순차 변환(동시성 1) + 2단계 스트리밍 업로드 + 실패 시 스테이징 정리, 변환/업로드 진행률 및 용량 절감 표시.
+- [x] **갤러리 미디어 필터 · 동영상 카드/라이트박스 재생 · 액자 음소거 영상:**
+  - `src/client/stores/galleryStore.ts`, `src/client/components/FilterBar.tsx`, `src/client/components/GalleryView.tsx`: `전체` / `사진만` / `동영상만` 미디어 필터 UI 및 상태 연동.
+  - `src/client/components/VirtualGrid.tsx`, `src/client/components/admin/ImageManageTable.tsx`: 동영상 썸네일 카드에 재생 아이콘 + 길이 배지(`mm:ss`) 및 관리자 미디어 필터 추가.
+  - `src/client/components/LightboxModal.tsx`: 동영상 항목 `<video controls playsinline preload="metadata">` 재생 지원.
+  - `src/client/components/PhotoFrameMode.tsx`: 영상 슬라이드 음소거(`muted playsinline autoplay`) 자동재생 및 `ended` 시 다음 슬라이드 전환, 일시정지/재개 연동, 오류 시 자동 스킵.
+
+### Baseline Tests
+- Worker: `src/worker/__tests__/video.test.ts` (2단계 업로드·위조 `ftyp`·`80 MB` 초과·`507` 하드캡·D1 실패 롤백·스테이징 정리·HTTP `Range` `206`/`416`·`?mediaType=image|video` 필터) 포함 6파일 32테스트 통과.
+- Client: `src/client/__tests__/videoFeatures.test.tsx` (`videoTranscode` 차원/타임스탬프·`formatDuration`·동영상 동시성 1 큐·`FilterBar`/`galleryStore` 미디어 필터·`PhotoFrameMode` 음소거 영상 `ended` 전환) 통과.
+- `pnpm format:check`, `pnpm type-check`, `pnpm lint`, `pnpm test`, `pnpm build` (메인 번들 `38.68 kB` gzip, `mediabunny` 동적 청크 분리 확인), `pnpm test:e2e:local` 통과.
+
+### Exit Criteria
+- 이미지와 동영상이 단일 업로드 큐·갤러리·필터·관리자 테이블·9.5 GB 하드캡 안에서 매끄럽게 동작하고, `사진만` 필터 및 액자 모드 음소거 영상 재생이 자동화 테스트로 검증된다.
+
+Files:
+- `docs/DESIGN.md` (modified)
+- `docs/IMPLEMENT.md` (modified)
+- `docs/MANUAL_TEST_CHECKLIST.md` (modified)
+- `docs/REQUIREMENTS.md` (modified)
+- `migrations/0003_video_support.sql` (added)
+- `package.json` (modified)
+- `pnpm-lock.yaml` (modified)
+- `src/client/__tests__/ImageManageTable.test.tsx` (modified)
+- `src/client/__tests__/PhotoFrameMode.test.tsx` (modified)
+- `src/client/__tests__/UploadDropzone.test.tsx` (modified)
+- `src/client/__tests__/galleryStore.test.ts` (modified)
+- `src/client/__tests__/hardening.test.tsx` (modified)
+- `src/client/__tests__/uploadStore.test.tsx` (modified)
+- `src/client/__tests__/videoFeatures.test.tsx` (added)
+- `src/client/api/admin.ts` (modified)
+- `src/client/components/FilterBar.tsx` (modified)
+- `src/client/components/GalleryView.tsx` (modified)
+- `src/client/components/LightboxModal.tsx` (modified)
+- `src/client/components/PhotoFrameMode.tsx` (modified)
+- `src/client/components/VirtualGrid.tsx` (modified)
+- `src/client/components/admin/ImageManageTable.tsx` (modified)
+- `src/client/components/admin/StorageGauge.tsx` (modified)
+- `src/client/components/admin/UploadDropzone.tsx` (modified)
+- `src/client/lib/format.ts` (modified)
+- `src/client/lib/videoTranscode.ts` (added)
+- `src/client/stores/galleryStore.ts` (modified)
+- `src/client/stores/uploadStore.ts` (modified)
+- `src/shared/constants.ts` (modified)
+- `src/shared/types.ts` (modified)
+- `src/worker/__tests__/testHarness.ts` (modified)
+- `src/worker/__tests__/video.test.ts` (added)
+- `src/worker/routes/admin.ts` (modified)
+- `src/worker/routes/images.ts` (modified)
+- `src/worker/routes/media.ts` (modified)
+- `src/worker/validation.ts` (modified)
+
+---
+
+## Phase 11 — 라이트박스 3-슬롯 스와이퍼 모션 개선 (`jaSwiper` 핵심 물리 이식): done
+
+Refs: RQ-9, RQ-18, DC-19, M-16
+
+### Entry Criteria
+- Phase 10 완료 및 `DC-19` 확정.
+
+### Implementation Checklist
+- [x] `src/client/lib/lightboxSwiper.ts`: `jaSwiper` 핵심 제스처/물리 로직을 순수 TS 모듈로 경량 이식 — 실시간 `translate3d` 드래그 오프셋 계산, 수평/수직 방향 잠금, 끝단 `1/4` 고무줄 저항, 속도 기반 관성(flick) 스냅 판정, 맥북 트랙패드 수평 휠 스텝 상태 머신(`WHEEL_SMOOTHING_TIME=40`, `WHEEL_MIN_SPEED=6`, `WHEEL_INTENT_RATIO=1.7`, `WHEEL_GESTURE_GAP=150`, `WHEEL_RAMP_GUARD=200`), `dragIgnoreSelector` 판별 유틸.
+- [x] `src/client/components/LightboxModal.tsx`: 3-슬롯(`[prevItem, item, nextItem]`) 가로 슬라이드 트랙 구축 — 터치/마우스 드래그 실시간 추적, 화살표 버튼 및 키보드(`ArrowLeft`/`ArrowRight`) 이동 시 FLIP 역방향 시작 오프셋 기반 슬라이드 전환 애니메이션(`280ms`), `prev`/`next` 슬롯 동영상은 WebP 썸네일만 표시(`current`만 `<video>` 마운트) 및 슬라이드 이탈 시 영상 자동 정지.
+- [x] `src/client/components/GalleryView.tsx`: 라이트박스 열기/이동 시 경계 인접 인덱스(`index - 1`, `index`, `index + 1`) 청크를 `ensureIndex`로 선조회해 청크 경계(40배수)에서도 끊김 없이 3-슬롯을 채우도록 보강.
+
+### Baseline Tests
+- `src/client/__tests__/lightboxSwiper.test.ts` (6테스트): 드래그 방향 잠금, 끝단 1/4 고무줄 저항, 거리/속도(flick) 스냅 판정, FLIP 진입 오프셋 계산, 트랙패드 수평 휠 관성 필터링, `dragIgnoreSelector` 단위 테스트 통과.
+- `src/client/__tests__/LightboxModal.test.tsx` (2테스트): 3-슬롯 렌더링, 드래그·화살표·키보드·수평 휠 이동, `<video>` 컨트롤 드래그 시 스와이프 무시, 인접 슬롯 영상 WebP 썸네일 유지, 모달 닫기 시 정리 테스트 통과.
+- 전체 정적 검사(`format:check`, `type-check`, `lint`), 전체 `vitest run` (25파일 93테스트), `pnpm build`, `pnpm test:e2e:local` 통과.
+
+### Exit Criteria
+- 라이트박스에서 화살표/키보드/터치 드래그/트랙패드 휠 모두 자연스러운 3-슬롯 슬라이드 모션으로 동작하며, 기존 가상 스크롤 구간 로딩과 동영상 컨트롤 조작을 해치지 않는다.
+
+Files:
+- `docs/DESIGN.md` (modified)
+- `docs/IMPLEMENT.md` (modified)
+- `docs/MANUAL_TEST_CHECKLIST.md` (modified)
+- `docs/REQUIREMENTS.md` (modified)
+- `src/client/__tests__/LightboxModal.test.tsx` (modified)
+- `src/client/__tests__/lightboxSwiper.test.ts` (added)
+- `src/client/components/GalleryView.tsx` (modified)
+- `src/client/components/LightboxModal.tsx` (modified)
+- `src/client/lib/lightboxSwiper.ts` (added)
+
+---
+
 ## Handoff
 
 - **Completed:**
-  - `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` 4종 문서 및 `DC-1`~`DC-15` 전원 확정·동기화 완료.
-  - `Phase 1` (`3c004c8`) ~ `Phase 7` (`119c551`) 및 `Phase 8` 로컬 E2E/배포 가이드 (`4eaa5cd`) 완료.
-  - `Phase 9 — 운영 UX 고도화` 완료 및 푸시 (`a0c85e1`, `9b05cc4`, `e6462e9`, `cfc02a8`, `730e595`, `bdef8db`, `0baf97d`, `dbc538d`): 일괄 앨범 이동·촬영일 설정·태그 추가/제거, 40/100/200/500장 페이징 + D1/R2 청크 분할, 촬영일 없음 필터, R2 9.5 GB 하드캡, `wrangler.example.jsonc` 분리, 연도별 Virtual Scroll + 모바일 1줄 Sticky 연도 바 + 연도별 액자 모드, 전역 백그라운드 업로드 스토어 + Wake Lock + 헤더 배지 (22파일 78테스트 + 로컬 Wrangler E2E 전체 통과).
+  - `docs/REQUIREMENTS.md`, `docs/DESIGN.md`, `docs/IMPLEMENT.md`, `docs/MANUAL_TEST_CHECKLIST.md` 4종 문서 및 `DC-1`~`DC-19` 전원 확정·동기화 완료.
+  - `Phase 1` ~ `Phase 9` 및 `PhotoFrameMode` 첫 전환 수정 (`9ab23ce`) 완료.
+  - `Phase 10` (동영상 초절약 540p/24fps/650kbps 업로드·Safari JPEG 썸네일 폴백·`staged_videos` 24h TTL 추적·HTTP `Range` `206`/`416` 스트리밍·`전체/사진만/동영상만` 필터·액자 음소거 영상 재생) 및 `Phase 11` (`jaSwiper` 물리/휠 로직 경량 이식 라이트박스 3-슬롯 스와이퍼) 구현·리뷰 보완(Critical 2·High 5·Medium 4·Low 5 전량 해결) 및 전체 검증 통과 (`format:check`, `type-check`, `lint`, `vitest run` 25파일 98테스트, `vite build`, `pnpm test:e2e:local`).
 - **Next Step:**
-  - `pnpm deploy`로 최신 변경 사항 운영 반영 후 실도메인에서 `MANUAL_TEST_CHECKLIST.md` (`M-1`~`M-13`) 최종 수동 검증 및 `Phase 8` `done` 마감.
+  - 변경사항 리뷰 또는 커밋 후, 원격 D1 마이그레이션(`pnpm db:migrate:remote` — `0003_video_support.sql` 적용) → `pnpm deploy` → 실도메인에서 `MANUAL_TEST_CHECKLIST.md` (`M-1`~`M-16`) 검증 및 `Phase 8` `done` 마감.
 - **Blockers:**
-  - 없음 (Cloudflare D1/R2/Secrets/OAuth 프로비저닝 완료; 사내망에서는 `*.workers.dev` DNS 차단되므로 모바일 LTE/5G 또는 커스텀 도메인으로 확인).
-- **Latest Commit SHA:** `dbc538d`
+  - 없음 (미커밋 상태 — 원격 배포 전 반드시 `pnpm db:migrate:remote`로 `0003_video_support.sql` 먼저 적용 필요).
+- **Latest Commit SHA:** `9ab23ce` (Phase 10–11 로컬 변경 미커밋)

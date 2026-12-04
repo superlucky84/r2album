@@ -30,6 +30,29 @@ export function isValidWebpBytes(bytes: Uint8Array): boolean {
   );
 }
 
+/**
+ * Verifies the JPEG SOI + marker magic bytes (FF D8 FF).
+ */
+export function isValidJpegBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 3) return false;
+  return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
+/**
+ * Verifies the ISO BMFF / MP4 container header: [4-byte box size]['ftyp'] (bytes 4..7).
+ */
+export function isValidMp4Bytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12) return false;
+  const boxSize = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+  if (boxSize !== 0 && boxSize !== 1 && boxSize < 12) return false;
+  return (
+    bytes[4] === 0x66 && // f
+    bytes[5] === 0x74 && // t
+    bytes[6] === 0x79 && // y
+    bytes[7] === 0x70 // p
+  );
+}
+
 export function normalizeCaption(raw: unknown): string {
   if (raw === undefined || raw === null) return '';
   if (typeof raw !== 'string') {

@@ -1,7 +1,7 @@
 import { mount, mountCallback, ref } from 'lithent';
 import { state } from 'lithent/helper';
 import type { ImageItem, YearGroupSummary } from '@/shared/types';
-import { formatShortDate } from '@/client/lib/format';
+import { formatDuration, formatShortDate } from '@/client/lib/format';
 import { computeVirtualGridLayout } from '@/client/lib/virtualGrid';
 
 export interface VirtualGridProps {
@@ -302,6 +302,15 @@ export const VirtualGrid = mount<VirtualGridProps>((renew, initialProps) => {
                     class="pointer-events-none absolute top-2 left-2 rounded-md bg-black/65 px-2 py-0.5 text-[11px] font-medium text-neutral-100 backdrop-blur-xs"
                   >
                     {shortDate}
+                  </span>
+                )}
+                {item.mediaType === 'video' && (
+                  <span
+                    data-testid="card-video-badge"
+                    class="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-black/75 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-xs"
+                  >
+                    <span aria-hidden="true">▶</span>
+                    <span>{formatDuration(item.durationMs)}</span>
                   </span>
                 )}
                 {(item.caption || item.albumName) && (

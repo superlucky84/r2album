@@ -7,6 +7,8 @@ import {
   R2_STORAGE_HARD_CAP_BYTES,
   TAG_MAX_COUNT,
   THUMB_MAX_BYTES,
+  VIDEO_MAX_BYTES,
+  VIDEO_MAX_DURATION_MS,
 } from '../../shared/constants';
 import type {
   AdminStatsResponse,
@@ -21,17 +23,63 @@ import type { AppEnv } from '../auth/middleware';
 import { ApiError } from '../errors';
 import {
   isValidImageId,
+  isValidJpegBytes,
+  isValidMp4Bytes,
   isValidWebpBytes,
   normalizeAlbumName,
   normalizeCaption,
   normalizeEmail,
   normalizeTags,
 } from '../validation';
-import { buildMediaUrls, fetchTagsByImageIds } from './images';
+import { buildMediaUrls, fetchTagsByImageIds, normalizeMediaType } from './images';
 
 const D1_IN_CHUNK_SIZE = 50; // Safe margin under Cloudflare D1's 100 bound-parameter limit per query
 const D1_PAIR_INSERT_CHUNK_SIZE = 40; // 40 * 2 = 80 bound parameters per multi-row INSERT
 const R2_DELETE_CHUNK_SIZE = 500; // Well under Cloudflare R2's 1,000-key batch delete limit
+const STAGED_VIDEO_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+async function purgeExpiredStagedVideos(
+  db: D1Database,
+  bucket: AppEnv['Bindings']['MEDIA_BUCKET']
+): Promise<void> {
+  const cutoff = Date.now() - STAGED_VIDEO_TTL_MS;
+  const { results } = await db
+    .prepare('SELECT id, r2_key FROM staged_videos WHERE created_at < ? LIMIT 50')
+    .bind(cutoff)
+    .all<{ id: string; r2_key: string }>();
+  const expired = results ?? [];
+  if (expired.length === 0) return;
+
+  await bucket.delete(expired.map((r) => r.r2_key)).catch(() => undefined);
+  const ids = expired.map((r) => r.id);
+  const placeholders = ids.map(() => '?').join(', ');
+  await db
+    .prepare(`DELETE FROM staged_videos WHERE id IN (${placeholders})`)
+    .bind(...ids)
+    .run();
+}
+
+async function computeTrackedStorageBytes(
+  db: D1Database,
+  excludeStagedId?: string
+): Promise<number> {
+  const [imgRow, stagedRow] = await Promise.all([
+    db
+      .prepare('SELECT COALESCE(SUM(display_bytes + thumb_bytes), 0) AS total_bytes FROM images')
+      .first<{ total_bytes: number }>(),
+    excludeStagedId
+      ? db
+          .prepare(
+            'SELECT COALESCE(SUM(bytes), 0) AS staged_bytes FROM staged_videos WHERE id != ?'
+          )
+          .bind(excludeStagedId)
+          .first<{ staged_bytes: number }>()
+      : db
+          .prepare('SELECT COALESCE(SUM(bytes), 0) AS staged_bytes FROM staged_videos')
+          .first<{ staged_bytes: number }>(),
+  ]);
+  return Number(imgRow?.total_bytes ?? 0) + Number(stagedRow?.staged_bytes ?? 0);
+}
 
 function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
   const chunks: T[][] = [];
@@ -62,7 +110,7 @@ async function syncImageTags(db: D1Database, imageId: string, tags: string[]): P
 async function loadImageItemById(db: D1Database, id: string): Promise<ImageItem | null> {
   const row = await db
     .prepare(
-      `SELECT i.id, i.album_id, a.name AS album_name, i.caption,
+      `SELECT i.id, i.media_type, i.duration_ms, i.album_id, a.name AS album_name, i.caption,
               i.taken_at, i.has_exif_date, i.uploaded_at, i.width, i.height
        FROM images i
        LEFT JOIN albums a ON a.id = i.album_id
@@ -71,6 +119,8 @@ async function loadImageItemById(db: D1Database, id: string): Promise<ImageItem 
     .bind(id)
     .first<{
       id: string;
+      media_type?: string | null;
+      duration_ms?: number | null;
       album_id: string | null;
       album_name: string | null;
       caption: string;
@@ -83,10 +133,13 @@ async function loadImageItemById(db: D1Database, id: string): Promise<ImageItem 
 
   if (!row) return null;
   const tagsMap = await fetchTagsByImageIds(db, [row.id]);
-  const urls = buildMediaUrls(row.id);
+  const mediaType = normalizeMediaType(row.media_type);
+  const urls = buildMediaUrls(row.id, mediaType);
 
   return {
     id: row.id,
+    mediaType,
+    durationMs: Number(row.duration_ms ?? 0),
     albumId: row.album_id ?? null,
     albumName: row.album_name ?? null,
     caption: row.caption ?? '',
@@ -128,12 +181,16 @@ export function createAdminRoutes() {
       db
         .prepare(
           `SELECT COUNT(*) AS total_images,
+                  SUM(CASE WHEN media_type = 'image' THEN 1 ELSE 0 END) AS total_photos,
+                  SUM(CASE WHEN media_type = 'video' THEN 1 ELSE 0 END) AS total_videos,
                   COALESCE(SUM(display_bytes), 0) AS total_display_bytes,
                   COALESCE(SUM(thumb_bytes), 0) AS total_thumb_bytes
            FROM images`
         )
         .first<{
           total_images: number;
+          total_photos: number | null;
+          total_videos: number | null;
           total_display_bytes: number;
           total_thumb_bytes: number;
         }>(),
@@ -148,6 +205,8 @@ export function createAdminRoutes() {
 
     const body: AdminStatsResponse = {
       totalImages: Number(imgStats?.total_images ?? 0),
+      totalPhotos: Number(imgStats?.total_photos ?? 0),
+      totalVideos: Number(imgStats?.total_videos ?? 0),
       totalDisplayBytes,
       totalThumbBytes,
       totalBytes,
@@ -236,11 +295,9 @@ export function createAdminRoutes() {
       typeof meta.albumId === 'string' && meta.albumId.trim() ? meta.albumId.trim() : null;
 
     const db = c.env.DB;
+    await purgeExpiredStagedVideos(db, c.env.MEDIA_BUCKET);
     const storageCapBytes = resolveStorageHardCapBytes(c.env.MAX_STORAGE_BYTES);
-    const usageRow = await db
-      .prepare('SELECT COALESCE(SUM(display_bytes + thumb_bytes), 0) AS total_bytes FROM images')
-      .first<{ total_bytes: number }>();
-    const currentTotalBytes = Number(usageRow?.total_bytes ?? 0);
+    const currentTotalBytes = await computeTrackedStorageBytes(db);
     const incomingBytes = displayBytes.byteLength + thumbBytes.byteLength;
 
     if (currentTotalBytes + incomingBytes > storageCapBytes) {
@@ -309,6 +366,12 @@ export function createAdminRoutes() {
       }
     } catch (err) {
       try {
+        await db.prepare('DELETE FROM image_tags WHERE image_id = ?').bind(id).run();
+        await db.prepare('DELETE FROM images WHERE id = ?').bind(id).run();
+      } catch (dbCleanupErr) {
+        console.error('[r2album] D1 rollback delete failed:', dbCleanupErr);
+      }
+      try {
         await c.env.MEDIA_BUCKET.delete([displayKey, thumbKey]);
       } catch (cleanupErr) {
         console.error('[r2album] R2 rollback delete failed:', cleanupErr);
@@ -318,6 +381,497 @@ export function createAdminRoutes() {
 
     const created = await loadImageItemById(db, id);
     return c.json(created, 201);
+  });
+
+  // --- Video Upload Step 1: Streaming raw MP4 to Private R2 (DC-17) ---
+  admin.put('/api/admin/videos/upload/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!isValidImageId(id)) {
+      throw new ApiError(400, 'INVALID_IMAGE_ID', 'Invalid video ID');
+    }
+
+    const rawLength = (c.req.header('Content-Length') ?? c.req.header('X-Content-Length'))?.trim();
+    if (!rawLength || !/^\d+$/.test(rawLength)) {
+      throw new ApiError(
+        400,
+        'INVALID_CONTENT_LENGTH',
+        'Valid positive Content-Length is required'
+      );
+    }
+    const contentLength = Number.parseInt(rawLength, 10);
+    if (!Number.isSafeInteger(contentLength) || contentLength <= 0) {
+      throw new ApiError(
+        400,
+        'INVALID_CONTENT_LENGTH',
+        'Valid positive Content-Length is required'
+      );
+    }
+    if (contentLength > VIDEO_MAX_BYTES) {
+      throw new ApiError(
+        413,
+        'VIDEO_TOO_LARGE',
+        `Video exceeds maximum size (${VIDEO_MAX_BYTES} bytes)`
+      );
+    }
+
+    const db = c.env.DB;
+    await purgeExpiredStagedVideos(db, c.env.MEDIA_BUCKET);
+
+    const existingRow = await db
+      .prepare('SELECT id FROM images WHERE id = ?')
+      .bind(id)
+      .first<{ id: string }>();
+    if (existingRow) {
+      throw new ApiError(409, 'VIDEO_ID_CONFLICT', 'A media item with this ID already exists');
+    }
+
+    const storageCapBytes = resolveStorageHardCapBytes(c.env.MAX_STORAGE_BYTES);
+    const currentTotalBytes = await computeTrackedStorageBytes(db, id);
+    if (currentTotalBytes + contentLength > storageCapBytes) {
+      throw new ApiError(
+        507,
+        'STORAGE_LIMIT_EXCEEDED',
+        'R2 무료 티어 안전 용량 한도(9.5 GB)에 도달해 업로드를 차단했습니다. 기존 미디어를 정리한 뒤 다시 시도해 주세요.'
+      );
+    }
+
+    const bodyStream = c.req.raw.body;
+    if (!bodyStream) {
+      throw new ApiError(400, 'EMPTY_FILE', 'Video request body cannot be empty');
+    }
+
+    // Peek the first >= 12 bytes without buffering the entire video in Worker memory
+    const reader = bodyStream.getReader();
+    const initialChunks: Uint8Array[] = [];
+    let initialLength = 0;
+
+    try {
+      while (initialLength < 12) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          initialChunks.push(value);
+          initialLength += value.byteLength;
+        }
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => undefined);
+      throw err;
+    }
+
+    if (initialLength < 12) {
+      await reader.cancel().catch(() => undefined);
+      throw new ApiError(400, 'INVALID_MP4', 'Uploaded video must be a valid MP4 file');
+    }
+
+    const headerProbe = new Uint8Array(Math.min(initialLength, 32));
+    let probeOffset = 0;
+    for (const chunk of initialChunks) {
+      const take = Math.min(chunk.byteLength, headerProbe.byteLength - probeOffset);
+      headerProbe.set(chunk.subarray(0, take), probeOffset);
+      probeOffset += take;
+      if (probeOffset >= headerProbe.byteLength) break;
+    }
+
+    if (!isValidMp4Bytes(headerProbe)) {
+      await reader.cancel().catch(() => undefined);
+      throw new ApiError(400, 'INVALID_MP4', 'Uploaded video must be a valid MP4 file');
+    }
+
+    const videoKey = `video/${id}.mp4`;
+    const FixedLengthStreamCtor = (
+      globalThis as unknown as {
+        FixedLengthStream?: new (expectedLength: number) => {
+          readable: ReadableStream<Uint8Array>;
+          writable: WritableStream<Uint8Array>;
+        };
+      }
+    ).FixedLengthStream;
+
+    let actualBytes = 0;
+    if (typeof FixedLengthStreamCtor === 'function') {
+      const fixed = new FixedLengthStreamCtor(contentLength);
+      const writer = fixed.writable.getWriter();
+      const putPromise = c.env.MEDIA_BUCKET.put(
+        videoKey,
+        fixed.readable as unknown as Parameters<typeof c.env.MEDIA_BUCKET.put>[1],
+        { httpMetadata: { contentType: 'video/mp4' } }
+      );
+      void putPromise.catch(() => undefined);
+
+      try {
+        for (const chunk of initialChunks) {
+          actualBytes += chunk.byteLength;
+          if (actualBytes > contentLength) {
+            throw new ApiError(
+              400,
+              'CONTENT_LENGTH_MISMATCH',
+              'Video stream exceeds Content-Length'
+            );
+          }
+          await writer.write(chunk);
+        }
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            actualBytes += value.byteLength;
+            if (actualBytes > contentLength) {
+              throw new ApiError(
+                400,
+                'CONTENT_LENGTH_MISMATCH',
+                'Video stream exceeds Content-Length'
+              );
+            }
+            await writer.write(value);
+          }
+        }
+
+        if (actualBytes !== contentLength) {
+          throw new ApiError(
+            400,
+            'CONTENT_LENGTH_MISMATCH',
+            'Video stream size does not match Content-Length'
+          );
+        }
+
+        await writer.close();
+        await putPromise;
+      } catch (err) {
+        await writer.abort(err).catch(() => undefined);
+        await putPromise.catch(() => undefined);
+        await reader.cancel().catch(() => undefined);
+        await c.env.MEDIA_BUCKET.delete(videoKey).catch(() => undefined);
+        throw err;
+      }
+    } else {
+      let overflowError: ApiError | null = null;
+      const combinedStream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          try {
+            for (const chunk of initialChunks) {
+              actualBytes += chunk.byteLength;
+              if (actualBytes > VIDEO_MAX_BYTES) {
+                overflowError = new ApiError(
+                  413,
+                  'VIDEO_TOO_LARGE',
+                  `Video exceeds maximum size (${VIDEO_MAX_BYTES} bytes)`
+                );
+                controller.error(overflowError);
+                return;
+              }
+              if (actualBytes > contentLength) {
+                overflowError = new ApiError(
+                  400,
+                  'CONTENT_LENGTH_MISMATCH',
+                  'Video stream exceeds Content-Length'
+                );
+                controller.error(overflowError);
+                return;
+              }
+              controller.enqueue(chunk);
+            }
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength > 0) {
+                actualBytes += value.byteLength;
+                if (actualBytes > VIDEO_MAX_BYTES) {
+                  overflowError = new ApiError(
+                    413,
+                    'VIDEO_TOO_LARGE',
+                    `Video exceeds maximum size (${VIDEO_MAX_BYTES} bytes)`
+                  );
+                  controller.error(overflowError);
+                  return;
+                }
+                if (actualBytes > contentLength) {
+                  overflowError = new ApiError(
+                    400,
+                    'CONTENT_LENGTH_MISMATCH',
+                    'Video stream exceeds Content-Length'
+                  );
+                  controller.error(overflowError);
+                  return;
+                }
+                controller.enqueue(value);
+              }
+            }
+            controller.close();
+          } catch (err) {
+            controller.error(err);
+          }
+        },
+        cancel() {
+          return reader.cancel();
+        },
+      });
+
+      try {
+        await c.env.MEDIA_BUCKET.put(
+          videoKey,
+          combinedStream as unknown as Parameters<typeof c.env.MEDIA_BUCKET.put>[1],
+          { httpMetadata: { contentType: 'video/mp4' } }
+        );
+      } catch (err) {
+        await reader.cancel().catch(() => undefined);
+        await c.env.MEDIA_BUCKET.delete(videoKey).catch(() => undefined);
+        throw overflowError ?? err;
+      }
+
+      if (actualBytes !== contentLength) {
+        await c.env.MEDIA_BUCKET.delete(videoKey).catch(() => undefined);
+        throw new ApiError(
+          400,
+          'CONTENT_LENGTH_MISMATCH',
+          'Video stream size does not match Content-Length'
+        );
+      }
+    }
+
+    try {
+      await db
+        .prepare(
+          'INSERT OR REPLACE INTO staged_videos (id, r2_key, bytes, created_at) VALUES (?, ?, ?, ?)'
+        )
+        .bind(id, videoKey, actualBytes, Date.now())
+        .run();
+    } catch (err) {
+      await c.env.MEDIA_BUCKET.delete(videoKey).catch(() => undefined);
+      throw err;
+    }
+
+    return c.json({ ok: true, id, videoKey, bytes: actualBytes });
+  });
+
+  // --- Video Upload Step 2: Commit thumbnail + D1 metadata (DC-17) ---
+  admin.post('/api/admin/videos/complete', async (c) => {
+    let formData: FormData;
+    try {
+      formData = await c.req.formData();
+    } catch {
+      throw new ApiError(400, 'INVALID_MULTIPART', 'Expected multipart/form-data request');
+    }
+
+    const thumbEntry = formData.get('thumb');
+    const rawMetadata = formData.get('metadata');
+
+    if (!isFileLike(thumbEntry)) {
+      throw new ApiError(400, 'MISSING_THUMB', 'Thumbnail WebP file is required');
+    }
+    if (thumbEntry.size === 0) {
+      throw new ApiError(400, 'EMPTY_FILE', 'Thumbnail file cannot be empty');
+    }
+    if (thumbEntry.size > THUMB_MAX_BYTES) {
+      throw new ApiError(
+        413,
+        'THUMB_TOO_LARGE',
+        `Thumbnail image exceeds maximum size (${THUMB_MAX_BYTES} bytes)`
+      );
+    }
+
+    let meta: Record<string, unknown>;
+    try {
+      meta =
+        typeof rawMetadata === 'string' && rawMetadata.trim()
+          ? (JSON.parse(rawMetadata) as Record<string, unknown>)
+          : {};
+    } catch {
+      throw new ApiError(400, 'INVALID_METADATA', 'metadata must be valid JSON');
+    }
+
+    const id = typeof meta.id === 'string' ? meta.id.trim() : '';
+    if (!isValidImageId(id)) {
+      throw new ApiError(400, 'INVALID_IMAGE_ID', 'Valid video ID is required');
+    }
+
+    const thumbBytes = new Uint8Array(await thumbEntry.arrayBuffer());
+    const thumbIsWebp = isValidWebpBytes(thumbBytes);
+    const thumbIsJpeg = !thumbIsWebp && isValidJpegBytes(thumbBytes);
+    if (!thumbIsWebp && !thumbIsJpeg) {
+      throw new ApiError(400, 'INVALID_THUMB', 'Thumbnail must be a valid WebP or JPEG image');
+    }
+    const thumbContentType = thumbIsWebp ? 'image/webp' : 'image/jpeg';
+
+    const originalFilename =
+      typeof meta.originalFilename === 'string' && meta.originalFilename.trim()
+        ? meta.originalFilename.trim().slice(0, 255)
+        : 'video.mp4';
+
+    const width = Number(meta.width);
+    const height = Number(meta.height);
+    if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+      throw new ApiError(400, 'INVALID_DIMENSIONS', 'Positive integer width and height required');
+    }
+
+    const rawDurationMs = Number(meta.durationMs ?? 0);
+    if (
+      !Number.isFinite(rawDurationMs) ||
+      rawDurationMs < 0 ||
+      rawDurationMs > VIDEO_MAX_DURATION_MS
+    ) {
+      throw new ApiError(400, 'INVALID_DURATION', 'durationMs must be a valid non-negative number');
+    }
+    const durationMs = Math.round(rawDurationMs);
+
+    const uploadedAt = Date.now();
+    const hasExifDate = meta.hasExifDate === true;
+    const rawTakenAt = Number(meta.takenAt);
+    const takenAt =
+      hasExifDate && Number.isFinite(rawTakenAt) && rawTakenAt > 0
+        ? Math.floor(rawTakenAt)
+        : uploadedAt;
+
+    const caption = normalizeCaption(meta.caption);
+    const tags = normalizeTags(meta.tags);
+    const albumId =
+      typeof meta.albumId === 'string' && meta.albumId.trim() ? meta.albumId.trim() : null;
+
+    const db = c.env.DB;
+    const existingRow = await db
+      .prepare('SELECT id FROM images WHERE id = ?')
+      .bind(id)
+      .first<{ id: string }>();
+    if (existingRow) {
+      throw new ApiError(409, 'VIDEO_ID_CONFLICT', 'A media item with this ID already exists');
+    }
+
+    const videoKey = `video/${id}.mp4`;
+    const thumbKey = `thumb/${id}.webp`;
+    const cleanupStaged = async () => {
+      await c.env.MEDIA_BUCKET.delete(videoKey).catch(() => undefined);
+      await db
+        .prepare('DELETE FROM staged_videos WHERE id = ?')
+        .bind(id)
+        .run()
+        .catch(() => undefined);
+    };
+
+    const stagedVideo = await c.env.MEDIA_BUCKET.head(videoKey);
+    if (!stagedVideo) {
+      await db
+        .prepare('DELETE FROM staged_videos WHERE id = ?')
+        .bind(id)
+        .run()
+        .catch(() => undefined);
+      throw new ApiError(404, 'STAGED_VIDEO_NOT_FOUND', 'Staged video object not found in R2');
+    }
+    if (stagedVideo.size === 0 || stagedVideo.size > VIDEO_MAX_BYTES) {
+      await cleanupStaged();
+      throw new ApiError(
+        stagedVideo.size === 0 ? 400 : 413,
+        stagedVideo.size === 0 ? 'EMPTY_FILE' : 'VIDEO_TOO_LARGE',
+        'Staged video size is invalid'
+      );
+    }
+
+    const storageCapBytes = resolveStorageHardCapBytes(c.env.MAX_STORAGE_BYTES);
+    const currentTotalBytes = await computeTrackedStorageBytes(db, id);
+    const incomingBytes = stagedVideo.size + thumbBytes.byteLength;
+
+    if (currentTotalBytes + incomingBytes > storageCapBytes) {
+      await cleanupStaged();
+      throw new ApiError(
+        507,
+        'STORAGE_LIMIT_EXCEEDED',
+        'R2 무료 티어 안전 용량 한도(9.5 GB)에 도달해 업로드를 차단했습니다. 기존 미디어를 정리한 뒤 다시 시도해 주세요.'
+      );
+    }
+
+    if (albumId) {
+      const albumExists = await db
+        .prepare('SELECT id FROM albums WHERE id = ?')
+        .bind(albumId)
+        .first<{ id: string }>();
+      if (!albumExists) {
+        await cleanupStaged();
+        throw new ApiError(400, 'ALBUM_NOT_FOUND', 'Specified album does not exist');
+      }
+    }
+
+    const uploaderEmail = c.get('user').email;
+    try {
+      await c.env.MEDIA_BUCKET.put(thumbKey, thumbBytes, {
+        httpMetadata: { contentType: thumbContentType },
+      });
+
+      await db
+        .prepare(
+          `INSERT INTO images (
+             id, album_id, caption, original_filename, taken_at, has_exif_date,
+             uploaded_at, uploaded_by, width, height,
+             display_key, thumb_key, display_bytes, thumb_bytes,
+             media_type, duration_ms, mime_type
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'video', ?, 'video/mp4')`
+        )
+        .bind(
+          id,
+          albumId,
+          caption,
+          originalFilename,
+          takenAt,
+          hasExifDate ? 1 : 0,
+          uploadedAt,
+          uploaderEmail,
+          width,
+          height,
+          videoKey,
+          thumbKey,
+          stagedVideo.size,
+          thumbBytes.byteLength,
+          durationMs
+        )
+        .run();
+
+      if (tags.length > 0) {
+        await syncImageTags(db, id, tags);
+      }
+
+      await db.prepare('DELETE FROM staged_videos WHERE id = ?').bind(id).run();
+    } catch (err) {
+      try {
+        await db.prepare('DELETE FROM image_tags WHERE image_id = ?').bind(id).run();
+        await db.prepare('DELETE FROM images WHERE id = ?').bind(id).run();
+        await db.prepare('DELETE FROM staged_videos WHERE id = ?').bind(id).run();
+      } catch (dbCleanupErr) {
+        console.error('[r2album] D1 video rollback delete failed:', dbCleanupErr);
+      }
+      try {
+        await c.env.MEDIA_BUCKET.delete([videoKey, thumbKey]);
+      } catch (cleanupErr) {
+        console.error('[r2album] R2 video rollback delete failed:', cleanupErr);
+      }
+      throw err;
+    }
+
+    const created = await loadImageItemById(db, id);
+    return c.json(created, 201);
+  });
+
+  // --- Video Upload Cleanup: Abort uncommitted staged video ---
+  admin.delete('/api/admin/videos/upload/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!isValidImageId(id)) {
+      throw new ApiError(400, 'INVALID_IMAGE_ID', 'Invalid video ID');
+    }
+
+    const db = c.env.DB;
+    const existing = await db
+      .prepare('SELECT id FROM images WHERE id = ?')
+      .bind(id)
+      .first<{ id: string }>();
+    if (existing) {
+      throw new ApiError(
+        409,
+        'VIDEO_ALREADY_COMMITTED',
+        'Cannot cancel an already committed video; use DELETE /api/admin/images/:id'
+      );
+    }
+
+    await c.env.MEDIA_BUCKET.delete(`video/${id}.mp4`);
+    await db.prepare('DELETE FROM staged_videos WHERE id = ?').bind(id).run();
+    return c.json({ ok: true, id });
   });
 
   // --- Image Update ---

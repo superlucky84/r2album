@@ -2,10 +2,16 @@ import { mount, mountCallback } from 'lithent';
 import { state } from 'lithent/helper';
 import { UPLOAD_CONCURRENCY } from '@/shared/constants';
 import type { AlbumSummary, ImageItem } from '@/shared/types';
-import type { UploadImagePayload } from '@/client/api/admin';
+import type { UploadImagePayload, UploadVideoPayload } from '@/client/api/admin';
 import type { ExifResult } from '@/client/lib/exif';
-import { computeSavingsPercent, formatBytes, formatDateTime } from '@/client/lib/format';
+import {
+  computeSavingsPercent,
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+} from '@/client/lib/format';
 import type { ResizeOptions, ResizedImageVariants } from '@/client/lib/imageResize';
+import type { TranscodedVideoResult, VideoTranscodeOptions } from '@/client/lib/videoTranscode';
 import {
   type UploadStore,
   type UploadTaskItem,
@@ -24,15 +30,30 @@ export interface UploadDropzoneProps {
   extractExif?: (file: Blob) => Promise<ExifResult>;
   resizeImage?: (file: Blob, options?: ResizeOptions) => Promise<ResizedImageVariants>;
   uploadImage?: (payload: UploadImagePayload) => Promise<ImageItem>;
+  transcodeVideo?: (file: Blob, options?: VideoTranscodeOptions) => Promise<TranscodedVideoResult>;
+  uploadVideo?: (payload: UploadVideoPayload) => Promise<ImageItem>;
 }
 
-const STATUS_LABELS: Record<UploadTaskStatus, string> = {
-  queued: '대기 중',
-  processing: 'WebP 변환 중',
-  uploading: '업로드 중',
-  done: '완료',
-  error: '실패',
-};
+function getStatusLabel(task: UploadTaskItem): string {
+  if (task.status === 'processing') {
+    if (task.mediaType === 'video') {
+      return task.transcodeProgress !== null
+        ? `MP4 압축 중 ${task.transcodeProgress}%`
+        : 'MP4 압축 중';
+    }
+    return 'WebP 변환 중';
+  }
+  switch (task.status) {
+    case 'queued':
+      return '대기 중';
+    case 'uploading':
+      return '업로드 중';
+    case 'done':
+      return '완료';
+    case 'error':
+      return '실패';
+  }
+}
 
 const STATUS_BADGE_CLASSES: Record<UploadTaskStatus, string> = {
   queued: 'bg-neutral-800 text-neutral-300',
@@ -45,7 +66,11 @@ const STATUS_BADGE_CLASSES: Record<UploadTaskStatus, string> = {
 export const UploadDropzone = mount<UploadDropzoneProps>((renew, initialProps) => {
   let latestProps = initialProps;
   const hasCustomDeps = Boolean(
-    initialProps.extractExif || initialProps.resizeImage || initialProps.uploadImage
+    initialProps.extractExif ||
+    initialProps.resizeImage ||
+    initialProps.uploadImage ||
+    initialProps.transcodeVideo ||
+    initialProps.uploadVideo
   );
   const store: UploadStore =
     initialProps.store ??
@@ -54,6 +79,8 @@ export const UploadDropzone = mount<UploadDropzoneProps>((renew, initialProps) =
           extractExif: initialProps.extractExif,
           resizeImage: initialProps.resizeImage,
           uploadImage: initialProps.uploadImage,
+          transcodeVideo: initialProps.transcodeVideo,
+          uploadVideo: initialProps.uploadVideo,
         })
       : globalUploadStore);
 
@@ -174,18 +201,18 @@ export const UploadDropzone = mount<UploadDropzoneProps>((renew, initialProps) =
           }
         >
           <p class="text-base font-medium text-white">
-            사진을 여기에 드래그 앤 드롭하거나 파일을 선택하세요
+            사진 또는 동영상을 여기에 드래그 앤 드롭하거나 파일을 선택하세요
           </p>
           <p class="mt-1.5 text-xs text-neutral-400">
-            브라우저에서 EXIF 촬영일을 추출한 뒤 표시용 WebP(최대 2048px)와 썸네일 WebP(480px)로
-            변환해 동시 {UPLOAD_CONCURRENCY}건씩 업로드합니다.
+            사진은 WebP(2048px·480px)로 동시 {UPLOAD_CONCURRENCY}건씩, 동영상은 초절약 MP4(540p ·
+            24fps · ~5.5MB/분, 최대 80MB)로 1건씩 압축해 업로드합니다.
           </p>
           <div class="mt-5">
             <label class="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-neutral-900 transition hover:bg-neutral-200">
-              <span>사진 파일 선택</span>
+              <span>사진 / 동영상 파일 선택</span>
               <input
                 type="file"
-                accept="image/*"
+                accept="image/*,video/*"
                 multiple
                 data-testid="upload-file-input"
                 onChange={handleFileInputChange}
@@ -266,10 +293,18 @@ export const UploadDropzone = mount<UploadDropzoneProps>((renew, initialProps) =
                     <div class="min-w-0 flex-1">
                       <div class="flex flex-wrap items-center gap-2">
                         <span class="truncate font-medium text-white">{task.filename}</span>
+                        {task.mediaType === 'video' && (
+                          <span class="rounded bg-violet-950/90 px-1.5 py-0.5 text-[11px] font-medium text-violet-200 border border-violet-700/50">
+                            영상
+                            {task.durationMs && task.durationMs > 0
+                              ? ` ${formatDuration(task.durationMs)}`
+                              : ''}
+                          </span>
+                        )}
                         <span
                           class={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE_CLASSES[task.status]}`}
                         >
-                          {STATUS_LABELS[task.status]}
+                          {getStatusLabel(task)}
                         </span>
                         {task.hasExifDate && task.takenAt && (
                           <span class="rounded bg-neutral-800 px-1.5 py-0.5 text-[11px] text-neutral-300">
@@ -282,7 +317,8 @@ export const UploadDropzone = mount<UploadDropzoneProps>((renew, initialProps) =
                         <span>원본 {formatBytes(task.originalBytes)}</span>
                         {task.convertedBytes !== null && (
                           <span data-testid="upload-savings" class="text-emerald-300">
-                            → WebP {formatBytes(task.convertedBytes)} (
+                            → {task.mediaType === 'video' ? 'MP4' : 'WebP'}{' '}
+                            {formatBytes(task.convertedBytes)} (
                             {savings !== null && savings >= 0
                               ? `${savings}% 절감`
                               : `${Math.abs(savings ?? 0)}% 증가`}

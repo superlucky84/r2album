@@ -23,7 +23,8 @@
   },
   "dependencies": {
     "hono": "^4.7.0",
-    "lithent": "^1.25.12"
+    "lithent": "^1.25.12",
+    "mediabunny": "^1.66.5"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250408.0",

@@ -1,5 +1,5 @@
 import { lmount } from 'lithent';
-import type { AlbumSummary, TagSummary, YearGroupSummary } from '@/shared/types';
+import type { AlbumSummary, MediaType, TagSummary, YearGroupSummary } from '@/shared/types';
 
 export interface FilterBarProps {
   albums: AlbumSummary[];
@@ -8,12 +8,16 @@ export interface FilterBarProps {
   selectedAlbumId: string | null;
   selectedTag: string | null;
   selectedYear?: number | null;
+  selectedMediaType?: MediaType | null;
   filteredTotal: number;
   totalAllImages: number;
+  totalPhotos?: number;
+  totalVideos?: number;
   isAdmin: boolean;
   onSelectAlbum: (albumId: string | null) => void;
   onSelectTag: (tag: string | null) => void;
   onSelectYear?: (year: number | null) => void;
+  onSelectMediaType?: (mediaType: MediaType | null) => void;
   onClearFilters: () => void;
   onEnterFrameMode: () => void;
   onGoAdmin?: () => void;
@@ -27,18 +31,25 @@ export const FilterBar = lmount<FilterBarProps>(() => {
     selectedAlbumId,
     selectedTag,
     selectedYear = null,
+    selectedMediaType = null,
     filteredTotal,
     totalAllImages,
+    totalPhotos,
+    totalVideos,
     isAdmin,
     onSelectAlbum,
     onSelectTag,
     onSelectYear,
+    onSelectMediaType,
     onClearFilters,
     onEnterFrameMode,
     onGoAdmin,
   }) => {
     const hasActiveFilter =
-      selectedAlbumId !== null || selectedTag !== null || selectedYear !== null;
+      selectedAlbumId !== null ||
+      selectedTag !== null ||
+      selectedYear !== null ||
+      selectedMediaType !== null;
 
     return (
       <section
@@ -84,6 +95,57 @@ export const FilterBar = lmount<FilterBarProps>(() => {
                   </option>
                 ))}
               </select>
+            )}
+
+            {onSelectMediaType && (
+              <div
+                role="group"
+                aria-label="미디어 종류 필터"
+                data-testid="filter-media-type"
+                class="inline-flex rounded-xl border border-neutral-700 bg-neutral-950 p-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  data-testid="filter-media-all"
+                  aria-pressed={selectedMediaType === null}
+                  onClick={() => onSelectMediaType(null)}
+                  class={
+                    selectedMediaType === null
+                      ? 'rounded-lg bg-white px-2.5 py-1.5 font-semibold text-neutral-950 transition'
+                      : 'rounded-lg px-2.5 py-1.5 text-neutral-300 transition hover:text-white'
+                  }
+                >
+                  전체
+                </button>
+                <button
+                  type="button"
+                  data-testid="filter-media-image"
+                  aria-pressed={selectedMediaType === 'image'}
+                  onClick={() => onSelectMediaType('image')}
+                  class={
+                    selectedMediaType === 'image'
+                      ? 'rounded-lg bg-white px-2.5 py-1.5 font-semibold text-neutral-950 transition'
+                      : 'rounded-lg px-2.5 py-1.5 text-neutral-300 transition hover:text-white'
+                  }
+                >
+                  사진만
+                  {typeof totalPhotos === 'number' && totalVideos ? ` (${totalPhotos})` : ''}
+                </button>
+                <button
+                  type="button"
+                  data-testid="filter-media-video"
+                  aria-pressed={selectedMediaType === 'video'}
+                  onClick={() => onSelectMediaType('video')}
+                  class={
+                    selectedMediaType === 'video'
+                      ? 'rounded-lg bg-white px-2.5 py-1.5 font-semibold text-neutral-950 transition'
+                      : 'rounded-lg px-2.5 py-1.5 text-neutral-300 transition hover:text-white'
+                  }
+                >
+                  동영상만
+                  {typeof totalVideos === 'number' && totalVideos > 0 ? ` (${totalVideos})` : ''}
+                </button>
+              </div>
             )}
 
             <span data-testid="gallery-total-count" class="text-sm text-neutral-300">

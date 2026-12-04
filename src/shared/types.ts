@@ -1,5 +1,6 @@
 export type UserRole = 'admin' | 'viewer';
 export type UserApprovalStatus = 'pending' | 'approved' | 'rejected';
+export type MediaType = 'image' | 'video';
 
 export interface AuthUser {
   email: string;
@@ -68,6 +69,8 @@ export interface TagSummary {
 
 export interface ImageItem {
   id: string;
+  mediaType: MediaType;
+  durationMs: number;
   albumId: string | null;
   albumName: string | null;
   caption: string;
@@ -83,10 +86,13 @@ export interface ImageItem {
 
 export interface FrameItem {
   id: string;
+  mediaType: MediaType;
+  durationMs: number;
   caption: string;
   takenAt: number;
   width: number;
   height: number;
+  thumbUrl: string;
   displayUrl: string;
 }
 
@@ -95,6 +101,8 @@ export interface FiltersResponse {
   tags: TagSummary[];
   years?: YearGroupSummary[];
   totalImages: number;
+  totalPhotos?: number;
+  totalVideos?: number;
 }
 
 export interface YearGroupSummary {
@@ -117,6 +125,8 @@ export interface FrameIdsResponse {
 
 export interface AdminStatsResponse {
   totalImages: number;
+  totalPhotos?: number;
+  totalVideos?: number;
   totalDisplayBytes: number;
   totalThumbBytes: number;
   totalBytes: number;

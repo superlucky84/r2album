@@ -6,7 +6,7 @@ import {
   CAPTION_MAX_LENGTH,
   CHUNK_SIZE,
 } from '@/shared/constants';
-import type { AlbumSummary, ImageItem, TagSummary } from '@/shared/types';
+import type { AlbumSummary, ImageItem, MediaType, TagSummary } from '@/shared/types';
 import {
   bulkDeleteAdminImages,
   bulkUpdateAdminImages,
@@ -16,6 +16,7 @@ import {
 } from '@/client/api/admin';
 import {
   formatDateTime,
+  formatDuration,
   fromDateTimeLocalValue,
   parseTagsInput,
   toDateTimeLocalValue,
@@ -55,6 +56,7 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
   const filterAlbumId = state<string>('', renew);
   const filterTag = state<string>('', renew);
   const filterExifDate = state<'' | 'false' | 'true'>('', renew);
+  const filterMediaType = state<'' | MediaType>('', renew);
   const searchQuery = state<string>('', renew);
   const loading = state<boolean>(false, renew);
   const errorMessage = state<string | null>(null, renew);
@@ -82,6 +84,7 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
         limit: nextLimit,
         albumId: filterAlbumId.value || undefined,
         tag: filterTag.value || undefined,
+        mediaType: filterMediaType.value || undefined,
         hasExifDate: filterExifDate.value === '' ? undefined : filterExifDate.value === 'true',
       });
       if (seq !== requestSeq) return;
@@ -109,11 +112,13 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
   const handleFilterChange = (
     nextAlbum: string,
     nextTag: string,
-    nextExif: '' | 'false' | 'true' = filterExifDate.value
+    nextExif: '' | 'false' | 'true' = filterExifDate.value,
+    nextMedia: '' | MediaType = filterMediaType.value
   ) => {
     filterAlbumId.value = nextAlbum;
     filterTag.value = nextTag;
     filterExifDate.value = nextExif;
+    filterMediaType.value = nextMedia;
     selectedIds.value = [];
     editDraft.value = null;
     void loadImages(0, pageSize.value);
@@ -420,6 +425,25 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
               <option value="true">촬영일 있음만 보기</option>
             </select>
 
+            <select
+              aria-label="미디어 종류 필터"
+              data-testid="manage-media-filter"
+              value={filterMediaType.value}
+              onChange={(e: Event) =>
+                handleFilterChange(
+                  filterAlbumId.value,
+                  filterTag.value,
+                  filterExifDate.value,
+                  (e.target as HTMLSelectElement).value as '' | MediaType
+                )
+              }
+              class="rounded-xl border border-neutral-700 bg-neutral-950 px-3 py-2 text-xs text-white focus:border-neutral-500 focus:outline-none"
+            >
+              <option value="">전체 미디어</option>
+              <option value="image">사진만 보기</option>
+              <option value="video">동영상만 보기</option>
+            </select>
+
             <input
               type="search"
               aria-label="이미지 검색"
@@ -685,12 +709,22 @@ export const ImageManageTable = mount<ImageManageTableProps>((renew, initialProp
                         />
                       </td>
                       <td class="px-3 py-3">
-                        <img
-                          src={item.thumbUrl}
-                          alt={item.caption || '업로드된 사진'}
-                          loading="lazy"
-                          class="h-16 w-16 rounded-lg border border-neutral-800 bg-neutral-950 object-cover"
-                        />
+                        <div class="relative inline-block">
+                          <img
+                            src={item.thumbUrl}
+                            alt={item.caption || '업로드된 미디어'}
+                            loading="lazy"
+                            class="h-16 w-16 rounded-lg border border-neutral-800 bg-neutral-950 object-cover"
+                          />
+                          {item.mediaType === 'video' && (
+                            <span
+                              data-testid={`manage-video-badge-${item.id}`}
+                              class="pointer-events-none absolute right-1 bottom-1 rounded bg-black/80 px-1 py-0.5 text-[10px] font-semibold text-white"
+                            >
+                              ▶ {formatDuration(item.durationMs)}
+                            </span>
+                          )}
+                        </div>
                         <div class="mt-1 text-[11px] text-neutral-500">
                           {item.width}×{item.height}
                         </div>

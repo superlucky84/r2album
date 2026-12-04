@@ -40,7 +40,8 @@ r2album/
 │   └── MANUAL_TEST_CHECKLIST.md
 ├── migrations/
 │   ├── 0001_init.sql
-│   └── 0002_user_approval.sql
+│   ├── 0002_user_approval.sql
+│   └── 0003_video_support.sql  # images.media_type, duration_ms, mime_type 추가
 ├── scripts/
 │   └── e2e-local.mjs           # 빌드 SPA + Wrangler Miniflare D1/R2 로컬 E2E 스크립트
 ├── src/
@@ -70,6 +71,8 @@ r2album/
 │       ├── lib/
 │       │   ├── exif.ts         # 순수 바이너리 JPEG EXIF DateTimeOriginal & Orientation 파서
 │       │   ├── imageResize.ts  # Canvas WebP 변환 (2048px display + 480px thumb)
+│       │   ├── videoTranscode.ts # mediabunny + WebCodecs 초절약 MP4 변환 (540p/24fps/650k) + 썸네일/촬영일 추출
+│       │   ├── lightboxSwiper.ts # jaSwiper 핵심 물리/관성/트랙패드 휠 기반 3-슬롯 스와이퍼 엔진
 │       │   ├── virtualGrid.ts  # 반응형 컬럼·연도 섹션·청크 범위 순수 계산 로직
 │       │   ├── shuffle.ts      # Fisher-Yates 중복 없는 셔플 큐
 │       │   ├── format.ts       # 바이트·날짜·태그 포맷 유틸
@@ -118,6 +121,10 @@ r2album/
 | `DC-13` | [x] | **관리자 대량 정리(최대 500건) & D1/R2 청크 분할** | **확정: 관리자 페이지당 `40/100/200/500`장 선택 + 촬영일 없음 필터(`hasExifDate=false`) + `POST /api/admin/images/bulk-update`(앨범·`takenAt`·태그 추가/제거).** Cloudflare D1의 쿼리당 100바인드 제한과 R2 1,000키 제한을 피하기 위해 D1 `IN` 쿼리는 50건, 멀티로우 태그 삽입은 40쌍(80파라미터), R2 삭제는 500키 단위로 분할 실행. | `Phase 9`, `M-12` |
 | `DC-14` | [x] | **타임존 반영 연도별 Virtual Scroll & 1줄 Sticky 연도 바** | **확정: `offset=0` 및 `/api/filters?tzOffset=` 응답에 `years: [{ year, count }]` 포함.** `virtualGrid.ts`가 연도별 섹션 높이·행 배치를 사전 계산해 3만 장에서도 `CHUNK_SIZE = 40` Lazy Fetch를 유지. `?year=YYYY&tzOffset=`는 `idx_images_taken_desc`를 타는 UTC 범위 쿼리로 처리하며, 모바일에서도 1줄을 유지하는 슬림 Sticky 연도 바(`연도 칩` + `YYYY년 액자`)를 제공. | `Phase 9`, `M-13` |
 | `DC-15` | [x] | **전역 백그라운드 업로드 스토어** | **확정: `src/client/stores/uploadStore.ts` 싱글턴(`globalUploadStore`)으로 업로드 큐를 컴포넌트 외부로 분리.** 탭/갤러리 이동 중에도 업로드 지속, 상단 헤더 진행 배지(`업로드 N/M`), 업로드 중 자동 Screen Wake Lock 및 `beforeunload` 이탈 경고·`overscroll-y-contain` 적용. | `Phase 9`, `M-12` |
+| `DC-16` | [x] | **동영상 초절약 인코딩 & 브라우저 변환** | **확정: `mediabunny` + WebCodecs 동적 import로 MP4(H.264 + AAC, `faststart`), 긴 변 최대 `960px`(540p, 짝수 정렬, 업스케일 금지), `24fps`, 비디오 `650 kbps`, 오디오 `64 kbps` 모노(분당 ~5.5 MB, 변환 후 최대 `80 MB`, 사전 OOM 방지 18분 상한)로 변환.** Safari 등 Canvas WebP 인코딩 미지원 브라우저는 썸네일을 JPEG(`image/jpeg`)로 자동 폴백한다. 변환 동시성은 `1`(모바일 메모리/발열 보호), 구버전/런타임 `AudioEncoder` 실패 시 오디오 passthrough(`copy`) → `discard` 순 폴백 적용. | `Phase 10`, `M-14` |
+| `DC-17` | [x] | **동영상 스트리밍 업로드 & Private R2 Range 서빙** | **확정: 2단계 스트리밍 업로드(`PUT /api/admin/videos/upload/:id` raw `video/mp4` 스트림 R2 저장 + D1 `staged_videos` 추적 → `POST /api/admin/videos/complete` WebP/JPEG 썸네일+메타 확정) + `/api/media/video/:id` HTTP `Range`(`206 Partial Content`, `416` `no-store`) 서빙.** Worker 128 MB 메모리 한도를 피하기 위해 `FixedLengthStream`으로 R2에 직접 스트리밍하며 첫 청크에서 MP4 `ftyp`를 검증한다. `staged_videos`는 9.5 GB 하드캡 합산에 포함되고 24시간 TTL 경과 시 자동 정리되며, D1 오류 시 R2·D1 모두 롤백한다. | `Phase 10`, `M-14` |
+| `DC-18` | [x] | **미디어 타입 필터 & 액자 모드 음소거 영상** | **확정: `/api/images`, `/api/images/ids`, `/api/filters`에 선택 파라미터 `mediaType=image\|video` 추가 + `FilterBar`의 `전체`/`사진만`/`동영상만` 필터.** 액자 모드(`PhotoFrameMode`)는 필터 범위에 영상이 포함되면 `<video muted playsinline autoplay>`로 재생 후 `ended` 시 다음 슬라이드로 전환하며, `사진만` 필터로 진입 시 사진만 롤링한다. | `Phase 10`, `M-15` |
+| `DC-19` | [x] | **라이트박스 3-슬롯 스와이퍼 (`jaSwiper` 물리 이식)** | **확정: `jaSwiper` 전체(2,124줄 전체 DOM 바운딩 기반)를 그대로 붙이지 않고, 핵심 물리/제스처 로직(실시간 `translate3d` 드래그 추적, 수평/수직 방향 잠금, 끝단 `1/4` 고무줄 저항, 속도 기반 관성 flick, 맥북 트랙패드 수평 휠 스텝 알고리즘 `handleWheelStep`, `dragIgnoreSelector`)을 `src/client/lib/lightboxSwiper.ts` 3-슬롯(`[prev, current, next]`) 엔진으로 경량 이식.** 3만 장 가상 스크롤 청크 캐시와 인접 3슬롯 지연 로딩을 유지하며, `prev`/`next`의 영상 슬롯은 WebP 썸네일만 표시해 불필요한 MP4 다운로드를 차단한다. | `Phase 11`, `M-16` |
 
 ---
 
@@ -155,10 +162,13 @@ CREATE TABLE images (
   uploaded_by TEXT NOT NULL,           -- 업로더 이메일
   width INTEGER NOT NULL,              -- 표시용 이미지 가로 px
   height INTEGER NOT NULL,             -- 표시용 이미지 세로 px
-  display_key TEXT NOT NULL,           -- 예: display/{id}.webp
+  display_key TEXT NOT NULL,           -- 예: display/{id}.webp 또는 video/{id}.mp4
   thumb_key TEXT NOT NULL,             -- 예: thumb/{id}.webp
   display_bytes INTEGER NOT NULL,
-  thumb_bytes INTEGER NOT NULL
+  thumb_bytes INTEGER NOT NULL,
+  media_type TEXT NOT NULL DEFAULT 'image' CHECK (media_type IN ('image', 'video')), -- migrations/0003_video_support.sql
+  duration_ms INTEGER NOT NULL DEFAULT 0,   -- 동영상 재생 길이(ms), 이미지는 0
+  mime_type TEXT NOT NULL DEFAULT 'image/webp' -- image/webp | video/mp4
 );
 
 CREATE TABLE tags (
@@ -175,13 +185,15 @@ CREATE TABLE image_tags (
 -- 핵심 조회 인덱스
 CREATE INDEX idx_images_taken_desc ON images (taken_at DESC, id DESC);
 CREATE INDEX idx_images_album_taken_desc ON images (album_id, taken_at DESC, id DESC);
+CREATE INDEX idx_images_media_taken_desc ON images (media_type, taken_at DESC, id DESC);
 CREATE INDEX idx_image_tags_tag ON image_tags (tag_id, image_id);
 ```
 
 ### R2 오브젝트 키 규칙
-- 표시용 WebP: `display/{imageId}.webp`
-- 썸네일 WebP: `thumb/{imageId}.webp`
-- 이미지 수정 시 바이너리를 덮어쓰지 않고 불변(immutable) ID를 유지하므로, 브라우저 HTTP 캐시 무효화 문제가 발생하지 않습니다.
+- 표시용 이미지 WebP: `display/{imageId}.webp`
+- 표시용 동영상 MP4: `video/{imageId}.mp4` (`images.display_key`에 저장)
+- 썸네일 WebP(이미지·동영상 공용): `thumb/{imageId}.webp`
+- 이미지/동영상 수정 시 바이너리를 덮어쓰지 않고 불변(immutable) ID를 유지하므로, 브라우저 HTTP 캐시 무효화 문제가 발생하지 않습니다.
 
 ---
 
@@ -219,19 +231,22 @@ CREATE INDEX idx_image_tags_tag ON image_tags (tag_id, image_id);
 | Method | Endpoint | 설명 | 응답 핵심 필드 |
 |---|---|---|---|
 | `GET` | `/api/me` | 현재 세션 및 권한 조회 | `{ authenticated, user?: { email, name, role } }` |
-| `GET` | `/api/filters` | 앨범 목록(이미지 수 포함) + 태그 목록 + 연도별 장수 (`?tzOffset=`) | `{ albums: AlbumSummary[], tags: TagSummary[], years?: YearGroupSummary[], totalImages }` |
-| `GET` | `/api/images` | 구간별 이미지 메타데이터 조회 (`?offset=0&limit=40&albumId=&tag=&year=&hasExifDate=&tzOffset=`) | `{ total, offset, limit, items: ImageItem[], years?: YearGroupSummary[] }` |
-| `GET` | `/api/images/ids` | 액자 롤링용 필터 범위 전체 ID/메타 경량 목록 (`?albumId=&tag=&year=&tzOffset=`) | `{ total, items: FrameItem[] }` (`id, caption, takenAt, width, height`) |
-| `GET` | `/api/media/:variant/:id` | Private R2 이미지 스트리밍 (`variant`: `thumb` \| `display`) | `image/webp` + `Cache-Control: private, max-age=31536000, immutable` + `ETag` |
+| `GET` | `/api/filters` | 앨범 목록(이미지 수 포함) + 태그 목록 + 연도별 장수 (`?tzOffset=&mediaType=`) | `{ albums: AlbumSummary[], tags: TagSummary[], years?: YearGroupSummary[], totalImages, totalPhotos?, totalVideos? }` |
+| `GET` | `/api/images` | 구간별 미디어 메타데이터 조회 (`?offset=0&limit=40&albumId=&tag=&year=&mediaType=&hasExifDate=&tzOffset=`) | `{ total, offset, limit, items: ImageItem[], years?: YearGroupSummary[] }` |
+| `GET` | `/api/images/ids` | 액자 롤링용 필터 범위 전체 ID/메타 경량 목록 (`?albumId=&tag=&year=&mediaType=&tzOffset=`) | `{ total, items: FrameItem[] }` (`id, mediaType, durationMs, caption, takenAt, width, height, thumbUrl, displayUrl`) |
+| `GET` | `/api/media/:variant/:id` | Private R2 미디어 스트리밍 (`variant`: `thumb` \| `display` \| `video`) | `image/webp` 또는 `video/mp4` + `Cache-Control: private, max-age=31536000, immutable` + `ETag` (`video`는 `Accept-Ranges: bytes`, HTTP `Range` `206 Partial Content` 지원) |
 
-> `ImageItem` 필드: `{ id, albumId, albumName, caption, tags: string[], takenAt, hasExifDate, uploadedAt, width, height, thumbUrl, displayUrl }`
+> `ImageItem` 필드: `{ id, mediaType: 'image' \| 'video', durationMs: number, albumId, albumName, caption, tags: string[], takenAt, hasExifDate, uploadedAt, width, height, thumbUrl, displayUrl }` (`displayUrl`은 이미지 `/api/media/display/:id`, 동영상 `/api/media/video/:id`)
 > `limit` 최대값은 서버에서 `500`으로 상한 제한(clamp)합니다(관리자 페이지당 `40/100/200/500`건 선택 지원, D1 `IN` 쿼리는 내부 50건 청크 분할).
 
 ### 5.2 관리자 API (`requireAdmin`)
 | Method | Endpoint | 설명 |
 |---|---|---|
-| `GET` | `/api/admin/stats` | 총 이미지 수, 총 사용 바이트(`display_bytes + thumb_bytes`), 무료 10GB 대비 사용률 |
+| `GET` | `/api/admin/stats` | 총 미디어 수(사진/동영상 포함), 총 사용 바이트(`display_bytes + thumb_bytes`), 무료 10GB 대비 사용률 |
 | `POST` | `/api/admin/images` | 이미지 1건 업로드 (`multipart/form-data`: `display` WebP, `thumb` WebP, `metadata` JSON `{ originalFilename, takenAt, hasExifDate, width, height, albumId?, tags?, caption? }`) |
+| `PUT` | `/api/admin/videos/upload/:id` | 동영상 바이너리 스트리밍 업로드 (`Content-Type: video/mp4`, `Content-Length <= 80 MB`, 첫 청크 `ftyp` 검증, 9.5 GB 하드캡 사전 확인 후 `video/{id}.mp4`로 R2 직접 스트리밍) |
+| `POST` | `/api/admin/videos/complete` | 스테이징된 동영상 확정 (`multipart/form-data`: `thumb` WebP <= 512 KB, `metadata` JSON `{ id, originalFilename, takenAt, hasExifDate, width, height, durationMs, albumId?, tags?, caption? }`) — R2 `head()` 검증 + 9.5 GB 재확인 + D1 기록(실패 시 R2 롤백) |
+| `DELETE` | `/api/admin/videos/upload/:id` | 미확정 스테이징 동영상 R2 객체 정리 (클라이언트 업로드 취소/실패 시 호출, 이미 D1 등록된 ID는 차단) |
 | `PATCH` | `/api/admin/images/:id` | 캡션, 앨범, 태그 목록, `takenAt` 수정 |
 | `DELETE` | `/api/admin/images/:id` | 이미지 삭제 (R2 2개 객체 + D1 레코드 제거) |
 | `POST` | `/api/admin/images/bulk-delete` | 다중 선택 이미지 일괄 삭제 (`{ ids: string[] }`, 최대 500건/요청, D1 50건·R2 500키 청크 분할) |
@@ -273,11 +288,36 @@ CREATE INDEX idx_image_tags_tag ON image_tags (tag_id, image_id);
 - **재생 모드:**
   - `sequential`: 최신순(또는 오래된순) 순환.
   - `random`: `shuffle.ts`의 Fisher-Yates 셔플 큐로 모든 사진을 중복 없이 1회씩 보여준 뒤 재셔플(직전 마지막 사진과 새 큐 첫 사진이 겹치지 않도록 보정).
-- **더블 버퍼링 크로스페이드:**
-  - 화면에 `layerA`, `layerB` 두 개의 `<img>` 레이어를 겹쳐 배치.
-  - 타이머 틱 도달 시 다음 사진 URL을 `new Image()`로 프리로드(`decode()` 포함) 완료한 뒤 비활성 레이어에 바인딩하고 `opacity: 0 -> 1` 전환(전환 시간 `1200ms`, 선택 옵션으로 미세 줌인 Ken Burns CSS 애니메이션).
-  - 프리로드 실패 시 최대 3회 연속 스킵 후 사용자 안내 토스트 표시.
+- **더블 버퍼링 크로스페이드 & 음소거 영상 재생 (`DC-18`):**
+  - 화면에 `layerA`, `layerB` 두 개의 미디어 레이어를 겹쳐 배치.
+  - 이미지 슬라이드: 다음 사진 URL을 `new Image()`로 프리로드(`decode()` 포함) 완료한 뒤 비활성 레이어에 바인딩하고 `opacity: 0 -> 1` 전환(전환 시간 `1200ms`, 기본 `Fade + Ken Burns`), `intervalSec` 타이머 후 다음 슬라이드로 진행.
+  - 영상 슬라이드(`mediaType === 'video'`): `<video muted playsinline autoplay>`로 비활성 레이어에 바인딩해 음소거 자동재생하고, 재생 완료(`ended`) 시 다음 슬라이드로 전환(일시정지 시 `pause()`, 재개 시 `play()`, `error` 시 최대 3회 연속 스킵 후 사용자 안내 토스트). 필터에서 `사진만` 선택 시 사진만 롤링.
+  - 프리로드/재생 실패 시 최대 3회 연속 스킵 후 사용자 안내 토스트 표시.
 - **컨트롤 HUD:** 마우스/터치 움직임 시 하단 반투명 컨트롤바(재생/일시정지, 이전/다음, 순차/랜덤 토글, 전환 간격 `3s/5s/10s/30s`, 전환 효과 `Fade` / `Fade + Ken Burns`, 캡션·촬영일 표시 토글)가 나타나고 3초 무조작 시 자동 숨김.
+
+### 6.4 클라이언트 동영상 초절약 변환 파이프라인 (`videoTranscode.ts`, `DC-16`)
+1. **동적 로드:** `mediabunny`를 동영상 파일 선택 시에만 `import('mediabunny')`로 동적 로드해 초기 갤러리 번들을 늘리지 않는다.
+2. **초절약 인코딩 프로파일 (용량 최우선):**
+   - 컨테이너: MP4 (`Mp4OutputFormat({ fastStart: 'in-memory' })`, `moov` 앞배치로 즉시 스트리밍 재생).
+   - 비디오: H.264(`avc`), 긴 변 최대 `960px`(짝수 정렬, 업스케일 금지), `frameRate: 24`, `bitrate: 650_000`(650 kbps), 회전 메타데이터 자동 정규화.
+   - 오디오: AAC `64_000`(64 kbps), 모노(`numberOfChannels: 1`). 구버전 iOS Safari 등 `AudioEncoder` 미지원 브라우저에서는 오디오 트랙을 passthrough(복사)하거나 재인코딩 불가 시 안내 폴백.
+   - 크기 상한: 변환 결과 `<= 80 MB` (`VIDEO_MAX_BYTES`), 초과 시 사용자에게 명확한 길이/용량 초과 안내.
+3. **촬영일 & 썸네일 추출:**
+   - 컨테이너 태그(`creationDate` / QuickTime `mvhd`)에서 촬영 시각 추출(없으면 `hasExifDate = false`).
+   - 첫 유효 프레임(예: `0.1s` 또는 `0s`)을 Canvas로 캡처해 `480px` WebP 썸네일(`q=0.75`) 생성.
+4. **전역 업로드 큐 연동 (`uploadStore.ts`):**
+   - 이미지는 기존 동시성 `3`을 유지하고, 동영상 변환은 모바일 메모리·발열 보호를 위해 **순차(동시성 `1`)** 처리하며 변환 진행률(`0~100%`)과 원본 대비 용량 절감률을 표시한다.
+
+### 6.5 라이트박스 3-슬롯 스와이퍼 (`lightboxSwiper.ts` + `LightboxModal.tsx`, `DC-19`)
+- **3-슬롯 윈도우 구조:** 전체 3만 장 DOM을 만들지 않고 `[prevItem, item, nextItem]` 최대 3개 슬롯만 가로 flex 트랙(`w-full shrink-0`)에 배치하고 기준 위치를 `translate3d(-100%, 0, 0)`으로 유지한다. 경계 이동 시 `GalleryView`가 `ensureIndex(idx - 1)`, `ensureIndex(idx)`, `ensureIndex(idx + 1)`로 인접 청크를 선조회한다.
+- **`jaSwiper` 핵심 물리 경량 이식 (`lightboxSwiper.ts`):**
+  - 터치/마우스 드래그 시 `translate3d` 실시간 추적 및 모바일 수평/수직 방향 잠금(`abs(dx) > abs(dy)`).
+  - 첫/마지막 항목 경계 초과 드래그 시 **`1/4` 고무줄 저항감** 적용.
+  - 드래그 종료 시 거리 임계치(폭의 20%, `40px~110px` 범위) 또는 **속도 기반 관성(flick)** 으로 이전/다음 스냅 결정.
+  - **맥북 트랙패드 수평 휠 스텝 알고리즘**(`WHEEL_SMOOTHING_TIME = 40`, `WHEEL_MIN_SPEED = 6`, `WHEEL_INTENT_RATIO = 1.7`, `WHEEL_GESTURE_GAP = 150`, `WHEEL_RAMP_GUARD = 200`)으로 1 스와이프 = 1 슬라이드 이동 보장.
+  - **`dragIgnoreSelector`** (`video, button, input, [data-swiper-ignore]`)로 동영상 컨트롤바·시크바 조작 시 스와이프 시작을 차단.
+  - 좌우 화살표 클릭 / 키보드 `ArrowLeft`·`ArrowRight`도 동일한 `280ms cubic-bezier(0.22, 1, 0.36, 1)` 슬라이드 애니메이션 후 3-슬롯 기준 위치로 무음 리셋.
+- **동영상 트래픽 절약:** `prev`/`next` 슬롯의 동영상은 MP4를 프리로드하지 않고 WebP 썸네일(`thumbUrl`) + 재생 배지만 표시하며, `current` 슬롯에 도달했을 때만 `<video controls playsinline preload="metadata">`를 마운트한다.
 
 ---
 
@@ -287,8 +327,9 @@ CREATE INDEX idx_image_tags_tag ON image_tags (tag_id, image_id);
   - Secrets (Cloudflare Workers Secrets / 로컬 `pnpm dev` 전용 `.dev.vars`, git 제외): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`
   - Vars (`wrangler.example.jsonc` → 개인 복사본 `wrangler.jsonc`, git 제외): `BOOTSTRAP_ADMIN_EMAIL`, `APP_ORIGIN` (로컬/프로덕션 OAuth 리다이렉트 기준), 선택 `MAX_STORAGE_BYTES` (기본 `9,500,000,000`)
 - **업로드 안전 제한:**
-  - Worker에서 파일당 `display <= 5MB`, `thumb <= 512KB`, MIME 타입 `image/webp` 매직 바이트(`RIFF....WEBP`) 검증.
-  - **무료 티어 과금 방지 하드캡:** R2 누적 저장 용량이 안전 한도(`9.5 GB` / `9,500,000,000 bytes`, `MAX_STORAGE_BYTES`로 조정 가능)를 초과하는 업로드는 R2 쓰기 전에 `507 STORAGE_LIMIT_EXCEEDED`로 즉시 차단.
+  - 이미지: Worker에서 파일당 `display <= 5MB`, `thumb <= 512KB`, MIME 타입 `image/webp` 매직 바이트(`RIFF....WEBP`) 검증.
+  - 동영상: Worker에서 파일당 `video <= 80MB` (`VIDEO_MAX_BYTES`), `thumb <= 512KB`, 첫 청크 ISO BMFF/MP4 `ftyp` 매직 바이트 검증 및 `FixedLengthStream` 기반 O(1) 메모리 R2 스트리밍. 미확정 스테이징 실패 시 `DELETE /api/admin/videos/upload/:id`로 정리.
+  - **무료 티어 과금 방지 하드캡:** R2 누적 저장 용량이 안전 한도(`9.5 GB` / `9,500,000,000 bytes`, `MAX_STORAGE_BYTES`로 조정 가능)를 초과하는 업로드는 이미지·동영상 모두 R2 쓰기 전에 `507 STORAGE_LIMIT_EXCEEDED`로 즉시 차단.
   - `caption <= 500자`, `tags <= 20개`(각 30자 이내), `albumName <= 60자`.
 - **파괴적 작업 보호:**
   - 이미지 단건/일괄 삭제, 앨범 삭제, 허용 사용자 삭제는 관리자 UI에서 명시적 확인 모달을 거친다.

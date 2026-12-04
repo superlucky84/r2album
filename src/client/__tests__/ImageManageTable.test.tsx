@@ -18,6 +18,8 @@ const TAGS: TagSummary[] = [{ id: 1, name: '바다', imageCount: 1 }];
 const SAMPLE_ITEMS: ImageItem[] = [
   {
     id: 'img-11111111',
+    mediaType: 'image',
+    durationMs: 0,
     albumId: 'alb-1',
     albumName: '제주 여행',
     caption: '협재 해변',
@@ -32,6 +34,8 @@ const SAMPLE_ITEMS: ImageItem[] = [
   },
   {
     id: 'img-22222222',
+    mediaType: 'image',
+    durationMs: 0,
     albumId: null,
     albumName: null,
     caption: '서울 카페',

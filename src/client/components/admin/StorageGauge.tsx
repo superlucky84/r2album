@@ -38,10 +38,19 @@ export const StorageGauge = lmount<StorageGaugeProps>(() => {
 
           <div class="flex flex-wrap items-center gap-3 text-xs">
             <div class="rounded-xl border border-neutral-800 bg-neutral-950/70 px-3.5 py-2">
-              <span class="text-neutral-400">총 사진</span>
-              <span data-testid="stats-total-images" class="ml-2 font-semibold text-white">
-                {(stats?.totalImages ?? 0).toLocaleString()}장
+              <span class="text-neutral-400">
+                {(stats?.totalVideos ?? 0) > 0 ? '총 미디어' : '총 사진'}
               </span>
+              <span data-testid="stats-total-images" class="ml-2 font-semibold text-white">
+                {(stats?.totalImages ?? 0).toLocaleString()}
+                {(stats?.totalVideos ?? 0) > 0 ? '건' : '장'}
+              </span>
+              {(stats?.totalVideos ?? 0) > 0 && (
+                <span class="ml-1.5 text-neutral-400">
+                  (사진 {(stats?.totalPhotos ?? 0).toLocaleString()} · 영상{' '}
+                  {(stats?.totalVideos ?? 0).toLocaleString()})
+                </span>
+              )}
             </div>
             <div class="rounded-xl border border-neutral-800 bg-neutral-950/70 px-3.5 py-2">
               <span class="text-neutral-400">표시용 / 썸네일</span>

@@ -8,6 +8,7 @@ import type {
   FrameItem,
   ImageItem,
   ImagesRangeResponse,
+  MediaType,
   TagSummary,
   YearGroupSummary,
 } from '../../shared/types';
@@ -15,6 +16,8 @@ import type { AppEnv } from '../auth/middleware';
 
 interface ImageDbRow {
   id: string;
+  media_type?: string | null;
+  duration_ms?: number | null;
   album_id: string | null;
   album_name: string | null;
   caption: string;
@@ -27,16 +30,22 @@ interface ImageDbRow {
 
 interface FrameDbRow {
   id: string;
+  media_type?: string | null;
+  duration_ms?: number | null;
   caption: string;
   taken_at: number;
   width: number;
   height: number;
 }
 
-export function buildMediaUrls(id: string) {
+export function normalizeMediaType(raw: string | null | undefined): MediaType {
+  return raw === 'video' ? 'video' : 'image';
+}
+
+export function buildMediaUrls(id: string, mediaType: MediaType = 'image') {
   return {
     thumbUrl: `/api/media/thumb/${id}`,
-    displayUrl: `/api/media/display/${id}`,
+    displayUrl: mediaType === 'video' ? `/api/media/video/${id}` : `/api/media/display/${id}`,
   };
 }
 
@@ -81,9 +90,15 @@ function buildFilterWhere(params: {
   hasExifDate?: boolean;
   year?: number;
   tzOffsetMinutes?: number;
+  mediaType?: MediaType;
 }) {
   const conditions: string[] = [];
   const binds: unknown[] = [];
+
+  if (params.mediaType) {
+    conditions.push('i.media_type = ?');
+    binds.push(params.mediaType);
+  }
 
   if (params.albumId) {
     if (params.albumId === '__unassigned__') {
@@ -137,6 +152,13 @@ function parseOptionalBool(raw: string | undefined): boolean | undefined {
   return undefined;
 }
 
+function parseOptionalMediaType(raw: string | undefined): MediaType | undefined {
+  if (!raw) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'image' || normalized === 'video') return normalized;
+  return undefined;
+}
+
 function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
@@ -157,18 +179,31 @@ export function createImageRoutes() {
   images.get('/api/filters', async (c) => {
     const db = c.env.DB;
     const tzOffsetSeconds = parseTzOffsetMinutes(c.req.query('tzOffset')) * 60;
+    const mediaType = parseOptionalMediaType(c.req.query('mediaType'));
 
-    const [totalRow, albumRows, tagRows, yearRows] = await Promise.all([
-      db.prepare('SELECT COUNT(*) AS count FROM images').first<{ count: number }>(),
+    const mediaWhereSql = mediaType ? 'WHERE i.media_type = ?' : '';
+    const mediaJoinCond = mediaType ? ' AND i.media_type = ?' : '';
+    const mediaBinds = mediaType ? [mediaType] : [];
+
+    const [countsRow, albumRows, tagRows, yearRows] = await Promise.all([
+      db
+        .prepare(
+          `SELECT COUNT(*) AS total_all,
+                  SUM(CASE WHEN media_type = 'image' THEN 1 ELSE 0 END) AS total_photos,
+                  SUM(CASE WHEN media_type = 'video' THEN 1 ELSE 0 END) AS total_videos
+           FROM images`
+        )
+        .first<{ total_all: number; total_photos: number | null; total_videos: number | null }>(),
       db
         .prepare(
           `SELECT a.id, a.name, a.description, a.created_at, a.updated_at,
                   COUNT(i.id) AS image_count
            FROM albums a
-           LEFT JOIN images i ON i.album_id = a.id
+           LEFT JOIN images i ON i.album_id = a.id${mediaJoinCond}
            GROUP BY a.id
            ORDER BY a.name ASC`
         )
+        .bind(...mediaBinds)
         .all<{
           id: string;
           name: string;
@@ -179,22 +214,26 @@ export function createImageRoutes() {
         }>(),
       db
         .prepare(
-          `SELECT t.id, t.name, COUNT(it.image_id) AS image_count
+          `SELECT t.id, t.name, COUNT(i.id) AS image_count
            FROM tags t
            INNER JOIN image_tags it ON it.tag_id = t.id
+           INNER JOIN images i ON i.id = it.image_id
+           ${mediaWhereSql}
            GROUP BY t.id
            ORDER BY image_count DESC, t.name ASC`
         )
+        .bind(...mediaBinds)
         .all<{ id: number; name: string; image_count: number }>(),
       db
         .prepare(
-          `SELECT CAST(strftime('%Y', (taken_at / 1000) + ?, 'unixepoch') AS INTEGER) AS year,
+          `SELECT CAST(strftime('%Y', (i.taken_at / 1000) + ?, 'unixepoch') AS INTEGER) AS year,
                   COUNT(*) AS count
-           FROM images
+           FROM images i
+           ${mediaWhereSql}
            GROUP BY year
            ORDER BY year DESC`
         )
-        .bind(tzOffsetSeconds)
+        .bind(tzOffsetSeconds, ...mediaBinds)
         .all<{ year: number; count: number }>(),
     ]);
 
@@ -217,11 +256,18 @@ export function createImageRoutes() {
       .filter((r) => Number.isFinite(Number(r.year)) && Number(r.count) > 0)
       .map((r) => ({ year: Number(r.year), count: Number(r.count) }));
 
+    const totalAll = Number(countsRow?.total_all ?? 0);
+    const totalPhotos = Number(countsRow?.total_photos ?? 0);
+    const totalVideos = Number(countsRow?.total_videos ?? 0);
+
     const body: FiltersResponse = {
       albums,
       tags,
       years,
-      totalImages: Number(totalRow?.count ?? 0),
+      totalImages:
+        mediaType === 'image' ? totalPhotos : mediaType === 'video' ? totalVideos : totalAll,
+      totalPhotos,
+      totalVideos,
     };
     return c.json(body);
   });
@@ -235,6 +281,7 @@ export function createImageRoutes() {
     const tag = c.req.query('tag')?.trim() || undefined;
     const hasExifDate = parseOptionalBool(c.req.query('hasExifDate'));
     const year = parseOptionalYear(c.req.query('year'));
+    const mediaType = parseOptionalMediaType(c.req.query('mediaType'));
     const tzOffsetMinutes = parseTzOffsetMinutes(c.req.query('tzOffset'));
     const includeYears = offset === 0 || parseOptionalBool(c.req.query('includeYears')) === true;
 
@@ -244,6 +291,7 @@ export function createImageRoutes() {
       hasExifDate,
       year,
       tzOffsetMinutes,
+      mediaType,
     });
 
     const countRow = await db
@@ -279,7 +327,7 @@ export function createImageRoutes() {
 
     const { results } = await db
       .prepare(
-        `SELECT i.id, i.album_id, a.name AS album_name, i.caption,
+        `SELECT i.id, i.media_type, i.duration_ms, i.album_id, a.name AS album_name, i.caption,
                 i.taken_at, i.has_exif_date, i.uploaded_at, i.width, i.height
          FROM images i
          LEFT JOIN albums a ON a.id = i.album_id
@@ -297,9 +345,12 @@ export function createImageRoutes() {
     );
 
     const items: ImageItem[] = rows.map((row) => {
-      const urls = buildMediaUrls(row.id);
+      const rowMediaType = normalizeMediaType(row.media_type);
+      const urls = buildMediaUrls(row.id, rowMediaType);
       return {
         id: row.id,
+        mediaType: rowMediaType,
+        durationMs: Number(row.duration_ms ?? 0),
         albumId: row.album_id ?? null,
         albumName: row.album_name ?? null,
         caption: row.caption ?? '',
@@ -330,6 +381,7 @@ export function createImageRoutes() {
     const tag = c.req.query('tag')?.trim() || undefined;
     const hasExifDate = parseOptionalBool(c.req.query('hasExifDate'));
     const year = parseOptionalYear(c.req.query('year'));
+    const mediaType = parseOptionalMediaType(c.req.query('mediaType'));
     const tzOffsetMinutes = parseTzOffsetMinutes(c.req.query('tzOffset'));
 
     const { whereSql, binds } = buildFilterWhere({
@@ -338,11 +390,12 @@ export function createImageRoutes() {
       hasExifDate,
       year,
       tzOffsetMinutes,
+      mediaType,
     });
 
     const { results } = await db
       .prepare(
-        `SELECT i.id, i.caption, i.taken_at, i.width, i.height
+        `SELECT i.id, i.media_type, i.duration_ms, i.caption, i.taken_at, i.width, i.height
          FROM images i
          ${whereSql}
          ORDER BY i.taken_at DESC, i.id DESC`
@@ -350,14 +403,21 @@ export function createImageRoutes() {
       .bind(...binds)
       .all<FrameDbRow>();
 
-    const items: FrameItem[] = (results ?? []).map((row) => ({
-      id: row.id,
-      caption: row.caption ?? '',
-      takenAt: Number(row.taken_at),
-      width: Number(row.width),
-      height: Number(row.height),
-      displayUrl: `/api/media/display/${row.id}`,
-    }));
+    const items: FrameItem[] = (results ?? []).map((row) => {
+      const rowMediaType = normalizeMediaType(row.media_type);
+      const urls = buildMediaUrls(row.id, rowMediaType);
+      return {
+        id: row.id,
+        mediaType: rowMediaType,
+        durationMs: Number(row.duration_ms ?? 0),
+        caption: row.caption ?? '',
+        takenAt: Number(row.taken_at),
+        width: Number(row.width),
+        height: Number(row.height),
+        thumbUrl: urls.thumbUrl,
+        displayUrl: urls.displayUrl,
+      };
+    });
 
     const body: FrameIdsResponse = {
       total: items.length,

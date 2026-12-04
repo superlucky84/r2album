@@ -15,10 +15,13 @@ afterEach(() => {
 function makeFrameItems(count: number): FrameItem[] {
   return Array.from({ length: count }, (_, i) => ({
     id: `frame-${i}`,
+    mediaType: 'image',
+    durationMs: 0,
     caption: `액자 사진 ${i}`,
     takenAt: 1_700_000_000_000 + i * 60_000,
     width: 2048,
     height: 1536,
+    thumbUrl: `/api/media/thumb/frame-${i}`,
     displayUrl: `/api/media/display/frame-${i}`,
   }));
 }

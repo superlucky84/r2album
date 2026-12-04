@@ -40,8 +40,10 @@ export function createSqliteD1(options: { failOnInsertImages?: boolean } = {}): 
   const rootDir = resolve(import.meta.dirname, '../../..');
   const m1 = readFileSync(resolve(rootDir, 'migrations/0001_init.sql'), 'utf8');
   const m2 = readFileSync(resolve(rootDir, 'migrations/0002_user_approval.sql'), 'utf8');
+  const m3 = readFileSync(resolve(rootDir, 'migrations/0003_video_support.sql'), 'utf8');
   sqlite.exec(m1);
   sqlite.exec(m2);
+  sqlite.exec(m3);
 
   type SqlParam = string | number | bigint | Uint8Array | null;
 
@@ -103,6 +105,34 @@ interface StoredR2Object {
   etag: string;
 }
 
+export function createTestMp4Bytes(extraPayload = 'video-data'): Uint8Array {
+  const payloadBytes = new TextEncoder().encode(extraPayload);
+  const headerSize = 20;
+  const buf = new Uint8Array(headerSize + payloadBytes.length);
+  // Box size = 20 (big endian)
+  buf[0] = 0x00;
+  buf[1] = 0x00;
+  buf[2] = 0x00;
+  buf[3] = 0x14;
+  // 'ftyp'
+  buf[4] = 0x66;
+  buf[5] = 0x74;
+  buf[6] = 0x79;
+  buf[7] = 0x70;
+  // 'isom'
+  buf[8] = 0x69;
+  buf[9] = 0x73;
+  buf[10] = 0x6f;
+  buf[11] = 0x6d;
+  // minor version 0 + 'isom'
+  buf[16] = 0x69;
+  buf[17] = 0x73;
+  buf[18] = 0x6f;
+  buf[19] = 0x6d;
+  buf.set(payloadBytes, headerSize);
+  return buf;
+}
+
 export function createMemoryR2(): {
   bucket: R2Bucket;
   store: Map<string, StoredR2Object>;
@@ -110,10 +140,33 @@ export function createMemoryR2(): {
   const store = new Map<string, StoredR2Object>();
   let etagCounter = 1;
 
+  const readStreamToUint8Array = async (
+    stream: ReadableStream<Uint8Array>
+  ): Promise<Uint8Array> => {
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  };
+
   const bucket = {
     async put(
       key: string,
-      value: ArrayBuffer | Uint8Array | string,
+      value: ArrayBuffer | Uint8Array | string | ReadableStream<Uint8Array>,
       opts?: { httpMetadata?: { contentType?: string } }
     ) {
       const bytes =
@@ -121,7 +174,9 @@ export function createMemoryR2(): {
           ? new Uint8Array(value)
           : value instanceof ArrayBuffer
             ? new Uint8Array(value)
-            : new TextEncoder().encode(value);
+            : typeof value === 'string'
+              ? new TextEncoder().encode(value)
+              : await readStreamToUint8Array(value);
       const etag = `etag-${etagCounter++}`;
       store.set(key, {
         bytes,
@@ -130,7 +185,7 @@ export function createMemoryR2(): {
       });
       return { key, size: bytes.byteLength, etag, httpEtag: `"${etag}"` };
     },
-    async get(key: string) {
+    async head(key: string) {
       const item = store.get(key);
       if (!item) return null;
       return {
@@ -139,9 +194,25 @@ export function createMemoryR2(): {
         etag: item.etag,
         httpEtag: `"${item.etag}"`,
         httpMetadata: { contentType: item.contentType },
+      };
+    },
+    async get(key: string, opts?: { range?: { offset?: number; length?: number } }) {
+      const item = store.get(key);
+      if (!item) return null;
+      const start = opts?.range?.offset ?? 0;
+      const slice =
+        opts?.range && typeof opts.range.length === 'number'
+          ? item.bytes.subarray(start, start + opts.range.length)
+          : item.bytes.subarray(start);
+      return {
+        key,
+        size: item.bytes.byteLength,
+        etag: item.etag,
+        httpEtag: `"${item.etag}"`,
+        httpMetadata: { contentType: item.contentType },
         body: new ReadableStream({
           start(controller) {
-            controller.enqueue(item.bytes);
+            controller.enqueue(new Uint8Array(slice));
             controller.close();
           },
         }),

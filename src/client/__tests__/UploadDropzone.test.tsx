@@ -24,6 +24,8 @@ const MOCK_ALBUMS: AlbumSummary[] = [
 function makeImageItem(id: string, takenAt: number): ImageItem {
   return {
     id,
+    mediaType: 'image',
+    durationMs: 0,
     albumId: 'album-jeju',
     albumName: '제주 여행',
     caption: '',

@@ -64,6 +64,8 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
   let shuffleQueue: ShuffleQueue<FrameItem> | null = null;
 
   const containerRef = ref<HTMLDivElement | null>(null);
+  const videoARef = ref<HTMLVideoElement | null>(null);
+  const videoBRef = ref<HTMLVideoElement | null>(null);
 
   const loading = state<boolean>(true, renew);
   const loadError = state<string | null>(null, renew);
@@ -138,12 +140,73 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
     return ordered[seqIndex];
   };
 
+  const getActiveItem = (): FrameItem | null =>
+    activeLayer.value === 'A' ? layerA.value : activeLayer.value === 'B' ? layerB.value : null;
+
+  const getLayerVideoEl = (layer: 'A' | 'B'): HTMLVideoElement | null =>
+    layer === 'A' ? videoARef.value : videoBRef.value;
+
+  const pauseLayerVideo = (layer: 'A' | 'B') => {
+    const el = getLayerVideoEl(layer);
+    if (el && typeof el.pause === 'function') {
+      try {
+        el.pause();
+      } catch {
+        // Ignore pause errors in non-media test environments
+      }
+    }
+  };
+
+  const playLayerVideoIfPlaying = (layer: 'A' | 'B') => {
+    const el = getLayerVideoEl(layer);
+    if (!el) return;
+    if (!playing.value || activeLayer.value !== layer) {
+      pauseLayerVideo(layer);
+      return;
+    }
+    el.muted = true;
+    el.defaultMuted = true;
+    el.playsInline = true;
+    if (typeof el.play === 'function') {
+      void Promise.resolve(el.play()).catch(() => undefined);
+    }
+  };
+
+  const handleVideoLoadedData = (layer: 'A' | 'B') => {
+    if (disposed) return;
+    if (activeLayer.value === layer) {
+      consecutiveErrors = 0;
+      toastMessage.value = null;
+    }
+    playLayerVideoIfPlaying(layer);
+  };
+
   const scheduleNextAdvance = () => {
     clearAdvanceTimer();
     if (disposed || !playing.value || items.length <= 1) return;
+    // Video slides advance on `ended` rather than fixed image interval
+    if (getActiveItem()?.mediaType === 'video') return;
     advanceTimer = setTimeout(() => {
       void transitionToDirection(1);
     }, intervalSec.value * 1000);
+  };
+
+  const handleMediaFailure = async (directionOnFailure: 1 | -1) => {
+    consecutiveErrors += 1;
+
+    if (consecutiveErrors >= MAX_CONSECUTIVE_PRELOAD_ERRORS || items.length <= 1) {
+      playing.value = false;
+      clearAdvanceTimer();
+      toastMessage.value =
+        '미디어를 연속으로 불러오지 못해 재생을 일시정지했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.';
+      return;
+    }
+
+    toastMessage.value = '일부 미디어를 불러오지 못해 다음 항목으로 건너뜁니다.';
+    const fallbackNext = pickNextItem(directionOnFailure);
+    if (fallbackNext) {
+      await displayItemWithPreload(fallbackNext, directionOnFailure);
+    }
   };
 
   const displayItemWithPreload = async (
@@ -151,47 +214,60 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
     directionOnFailure: 1 | -1
   ): Promise<void> => {
     const seq = ++transitionSeq;
+    const isVideo = candidate.mediaType === 'video';
     const doPreload = latestProps.preloadImage ?? defaultPreloadImage;
 
     try {
-      await doPreload(candidate.displayUrl);
+      if (!isVideo) {
+        await doPreload(candidate.displayUrl);
+      } else if (candidate.thumbUrl) {
+        // Best-effort poster preload to avoid a black flash before the video frame paints
+        await doPreload(candidate.thumbUrl).catch(() => undefined);
+      }
       if (disposed || seq !== transitionSeq) return;
 
-      consecutiveErrors = 0;
-      toastMessage.value = null;
+      // Only clear error counters immediately for images; videos reset onLoadedData once playback media loads
+      if (!isVideo) {
+        consecutiveErrors = 0;
+        toastMessage.value = null;
+      }
 
       if (layerA.value === null && layerB.value === null) {
         layerA.value = candidate;
         layerASlideKey.value += 1;
         activeLayer.value = 'A';
       } else if (activeLayer.value === 'A') {
+        pauseLayerVideo('A');
         layerB.value = candidate;
         layerBSlideKey.value += 1;
         activeLayer.value = 'B';
       } else {
+        pauseLayerVideo('B');
         layerA.value = candidate;
         layerASlideKey.value += 1;
         activeLayer.value = 'A';
       }
-      scheduleNextAdvance();
+
+      if (isVideo) {
+        clearAdvanceTimer();
+      } else {
+        scheduleNextAdvance();
+      }
     } catch {
       if (disposed || seq !== transitionSeq) return;
-      consecutiveErrors += 1;
-
-      if (consecutiveErrors >= MAX_CONSECUTIVE_PRELOAD_ERRORS || items.length <= 1) {
-        playing.value = false;
-        clearAdvanceTimer();
-        toastMessage.value =
-          '이미지를 연속으로 불러오지 못해 재생을 일시정지했습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.';
-        return;
-      }
-
-      toastMessage.value = '일부 이미지를 불러오지 못해 다음 사진으로 건너뜁니다.';
-      const fallbackNext = pickNextItem(directionOnFailure);
-      if (fallbackNext) {
-        await displayItemWithPreload(fallbackNext, directionOnFailure);
-      }
+      await handleMediaFailure(directionOnFailure);
     }
+  };
+
+  const handleVideoEnded = (layer: 'A' | 'B') => {
+    if (disposed || activeLayer.value !== layer) return;
+    if (!playing.value || items.length <= 1) return;
+    void transitionToDirection(1);
+  };
+
+  const handleVideoError = (layer: 'A' | 'B') => {
+    if (disposed || activeLayer.value !== layer) return;
+    void handleMediaFailure(1);
   };
 
   const transitionToDirection = async (direction: 1 | -1) => {
@@ -260,14 +336,23 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
 
   const handleTogglePlay = () => {
     wakeHud();
-    if (items.length <= 1) return;
+    const active = getActiveItem();
+    const isSingleImage = items.length <= 1 && active?.mediaType !== 'video';
+    if (isSingleImage) return;
     playing.value = !playing.value;
     if (playing.value) {
       consecutiveErrors = 0;
       toastMessage.value = null;
-      scheduleNextAdvance();
+      if (active?.mediaType === 'video' && activeLayer.value) {
+        playLayerVideoIfPlaying(activeLayer.value);
+      } else {
+        scheduleNextAdvance();
+      }
     } else {
       clearAdvanceTimer();
+      if (active?.mediaType === 'video' && activeLayer.value) {
+        pauseLayerVideo(activeLayer.value);
+      }
     }
   };
 
@@ -363,10 +448,12 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
 
     const doFetchIds = latestProps.fetchIds ?? fetchFrameIds;
     const frameYear = latestProps.filter.year ?? undefined;
+    const frameMediaType = latestProps.filter.mediaType ?? undefined;
     void doFetchIds(
       {
         albumId: latestProps.filter.albumId ?? undefined,
         tag: latestProps.filter.tag ?? undefined,
+        ...(frameMediaType ? { mediaType: frameMediaType } : {}),
         ...(frameYear !== undefined
           ? { year: frameYear, tzOffset: -new Date().getTimezoneOffset() }
           : {}),
@@ -399,6 +486,8 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
       controller.abort();
       clearAdvanceTimer();
       clearHudTimer();
+      pauseLayerVideo('A');
+      pauseLayerVideo('B');
       releaseWakeLock();
       exitFullscreenIfActive();
 
@@ -441,14 +530,33 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
           >
             {layerA.value
               ? [
-                  <img
-                    key={`a-${layerA.value.id}-${layerASlideKey.value}`}
-                    src={layerA.value.displayUrl}
-                    alt={layerA.value.caption || '액자 사진'}
-                    class={`max-h-full max-w-full object-contain ${
-                      isKenBurns ? 'r2-ken-burns-active' : ''
-                    }`}
-                  />,
+                  layerA.value.mediaType === 'video' ? (
+                    <video
+                      key={`a-${layerA.value.id}-${layerASlideKey.value}`}
+                      ref={videoARef}
+                      data-testid="frame-video"
+                      src={layerA.value.displayUrl}
+                      poster={layerA.value.thumbUrl}
+                      muted
+                      playsInline
+                      {...(playing.value && activeLayer.value === 'A' ? { autoplay: true } : {})}
+                      loop={totalCount.value <= 1}
+                      preload="auto"
+                      onLoadedData={() => handleVideoLoadedData('A')}
+                      onEnded={() => handleVideoEnded('A')}
+                      onError={() => handleVideoError('A')}
+                      class="max-h-full max-w-full object-contain"
+                    />
+                  ) : (
+                    <img
+                      key={`a-${layerA.value.id}-${layerASlideKey.value}`}
+                      src={layerA.value.displayUrl}
+                      alt={layerA.value.caption || '액자 사진'}
+                      class={`max-h-full max-w-full object-contain ${
+                        isKenBurns ? 'r2-ken-burns-active' : ''
+                      }`}
+                    />
+                  ),
                 ]
               : []}
           </div>
@@ -463,14 +571,33 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
           >
             {layerB.value
               ? [
-                  <img
-                    key={`b-${layerB.value.id}-${layerBSlideKey.value}`}
-                    src={layerB.value.displayUrl}
-                    alt={layerB.value.caption || '액자 사진'}
-                    class={`max-h-full max-w-full object-contain ${
-                      isKenBurns ? 'r2-ken-burns-active' : ''
-                    }`}
-                  />,
+                  layerB.value.mediaType === 'video' ? (
+                    <video
+                      key={`b-${layerB.value.id}-${layerBSlideKey.value}`}
+                      ref={videoBRef}
+                      data-testid="frame-video"
+                      src={layerB.value.displayUrl}
+                      poster={layerB.value.thumbUrl}
+                      muted
+                      playsInline
+                      {...(playing.value && activeLayer.value === 'B' ? { autoplay: true } : {})}
+                      loop={totalCount.value <= 1}
+                      preload="auto"
+                      onLoadedData={() => handleVideoLoadedData('B')}
+                      onEnded={() => handleVideoEnded('B')}
+                      onError={() => handleVideoError('B')}
+                      class="max-h-full max-w-full object-contain"
+                    />
+                  ) : (
+                    <img
+                      key={`b-${layerB.value.id}-${layerBSlideKey.value}`}
+                      src={layerB.value.displayUrl}
+                      alt={layerB.value.caption || '액자 사진'}
+                      class={`max-h-full max-w-full object-contain ${
+                        isKenBurns ? 'r2-ken-burns-active' : ''
+                      }`}
+                    />
+                  ),
                 ]
               : []}
           </div>
@@ -613,7 +740,7 @@ export const PhotoFrameMode = mount<PhotoFrameModeProps>((renew, initialProps) =
             <button
               type="button"
               data-testid="frame-play-pause"
-              disabled={totalCount.value <= 1}
+              disabled={totalCount.value <= 1 && activeItem?.mediaType !== 'video'}
               onClick={handleTogglePlay}
               class="rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-neutral-200 disabled:opacity-40"
             >

@@ -7,6 +7,7 @@ import type {
   FrameIdsResponse,
   ImageItem,
   ImagesRangeResponse,
+  MediaType,
   UserApprovalStatus,
   UserRole,
 } from '@/shared/types';
@@ -29,6 +30,16 @@ export interface UploadImagePayload {
   metadata: UploadImageMetadata;
 }
 
+export interface UploadVideoMetadata extends UploadImageMetadata {
+  durationMs: number;
+}
+
+export interface UploadVideoPayload {
+  videoBlob: Blob;
+  thumbBlob: Blob;
+  metadata: UploadVideoMetadata;
+}
+
 export interface UpdateImagePayload {
   caption?: string;
   albumId?: string | null;
@@ -42,6 +53,7 @@ export interface FetchImagesParams {
   albumId?: string;
   tag?: string;
   year?: number;
+  mediaType?: MediaType;
   hasExifDate?: boolean;
   tzOffset?: number;
 }
@@ -50,6 +62,7 @@ export interface FetchFrameIdsParams {
   albumId?: string;
   tag?: string;
   year?: number;
+  mediaType?: MediaType;
   tzOffset?: number;
 }
 
@@ -57,9 +70,21 @@ export function fetchAdminStats(signal?: AbortSignal): Promise<AdminStatsRespons
   return apiFetch<AdminStatsResponse>('/api/admin/stats', { signal });
 }
 
-export function fetchFilters(signal?: AbortSignal): Promise<FiltersResponse> {
+export function fetchFilters(
+  signalOrParams?: AbortSignal | { mediaType?: MediaType },
+  signal?: AbortSignal
+): Promise<FiltersResponse> {
   const tzOffset = -new Date().getTimezoneOffset();
-  return apiFetch<FiltersResponse>(`/api/filters?tzOffset=${tzOffset}`, { signal });
+  const query = new URLSearchParams({ tzOffset: String(tzOffset) });
+  let effectiveSignal: AbortSignal | undefined = signal;
+  if (signalOrParams && 'aborted' in signalOrParams) {
+    effectiveSignal = signalOrParams;
+  } else if (signalOrParams?.mediaType) {
+    query.set('mediaType', signalOrParams.mediaType);
+  }
+  return apiFetch<FiltersResponse>(`/api/filters?${query.toString()}`, {
+    signal: effectiveSignal,
+  });
 }
 
 export function fetchImages(
@@ -73,6 +98,9 @@ export function fetchImages(
   if (params.tag) query.set('tag', params.tag);
   if (typeof params.year === 'number' && Number.isInteger(params.year)) {
     query.set('year', String(params.year));
+  }
+  if (params.mediaType) {
+    query.set('mediaType', params.mediaType);
   }
   if (typeof params.hasExifDate === 'boolean') {
     query.set('hasExifDate', String(params.hasExifDate));
@@ -95,6 +123,9 @@ export function fetchFrameIds(
   if (typeof params.year === 'number' && Number.isInteger(params.year)) {
     query.set('year', String(params.year));
   }
+  if (params.mediaType) {
+    query.set('mediaType', params.mediaType);
+  }
   if (typeof params.tzOffset === 'number' && Number.isFinite(params.tzOffset)) {
     query.set('tzOffset', String(Math.round(params.tzOffset)));
   }
@@ -113,6 +144,48 @@ export function uploadAdminImage(payload: UploadImagePayload): Promise<ImageItem
     method: 'POST',
     body: formData,
   });
+}
+
+export async function uploadAdminVideo(payload: UploadVideoPayload): Promise<ImageItem> {
+  const id = crypto.randomUUID();
+  const encodedId = encodeURIComponent(id);
+
+  // Step 1: Stream raw MP4 directly to R2 via Worker
+  await apiFetch<{ ok: true; id: string; videoKey: string; bytes: number }>(
+    `/api/admin/videos/upload/${encodedId}`,
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'video/mp4',
+        'X-Content-Length': String(payload.videoBlob.size),
+      },
+      body: payload.videoBlob,
+    }
+  );
+
+  // Step 2: Commit WebP thumbnail + metadata to D1 (cleanup staged video on failure)
+  try {
+    const formData = new FormData();
+    const thumbFilename = payload.thumbBlob.type === 'image/jpeg' ? 'thumb.jpg' : 'thumb.webp';
+    formData.append('thumb', payload.thumbBlob, thumbFilename);
+    formData.append(
+      'metadata',
+      JSON.stringify({
+        ...payload.metadata,
+        id,
+      })
+    );
+
+    return await apiFetch<ImageItem>('/api/admin/videos/complete', {
+      method: 'POST',
+      body: formData,
+    });
+  } catch (err) {
+    await apiFetch(`/api/admin/videos/upload/${encodedId}`, {
+      method: 'DELETE',
+    }).catch(() => undefined);
+    throw err;
+  }
 }
 
 export function updateAdminImage(id: string, patch: UpdateImagePayload): Promise<ImageItem> {

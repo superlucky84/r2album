@@ -14,6 +14,8 @@ afterEach(() => {
 function makeUploadedItem(name: string): ImageItem {
   return {
     id: `img-${name}`,
+    mediaType: 'image',
+    durationMs: 0,
     albumId: null,
     albumName: null,
     caption: '',
