@@ -1,7 +1,15 @@
 import { lmount } from 'lithent';
-import { R2_STORAGE_HARD_CAP_BYTES } from '@/shared/constants';
+import { R2_FREE_TIER_BYTES, R2_STORAGE_HARD_CAP_BYTES } from '@/shared/constants';
 import type { AdminStatsResponse } from '@/shared/types';
 import { formatBytes, formatGigabytes } from '@/client/lib/format';
+
+const R2_FREE_TIER_DECIMAL_BYTES = 10_000_000_000; // 10 GB decimal free allowance
+const R2_PRICE_PER_GB_MONTH_USD = 0.015; // $0.015 / GB-month Standard storage
+
+function estimateMonthlyR2Usd(bytes: number): number {
+  const billableGb = Math.max(0, (bytes - R2_FREE_TIER_DECIMAL_BYTES) / 1_000_000_000);
+  return billableGb * R2_PRICE_PER_GB_MONTH_USD;
+}
 
 export interface StorageGaugeProps {
   stats: AdminStatsResponse | null;
@@ -10,11 +18,17 @@ export interface StorageGaugeProps {
 
 export const StorageGauge = lmount<StorageGaugeProps>(() => {
   return ({ stats, loading }) => {
-    const percent = stats ? Math.min(100, Math.max(0, stats.usageRatio * 100)) : 0;
+    const freeTierBytes = stats?.freeTierBytes ?? R2_FREE_TIER_BYTES;
     const capBytes = stats?.storageCapBytes ?? R2_STORAGE_HARD_CAP_BYTES;
-    const isAtCap = stats ? stats.totalBytes >= capBytes : false;
+    const isPaidTierCap = capBytes > freeTierBytes;
+    const displayLimitBytes = isPaidTierCap ? capBytes : freeTierBytes;
+    const totalBytes = stats?.totalBytes ?? 0;
+    const percent = stats ? Math.min(100, Math.max(0, (totalBytes / displayLimitBytes) * 100)) : 0;
+    const isAtCap = stats ? totalBytes >= capBytes : false;
     const barColor =
       isAtCap || percent >= 90 ? 'bg-rose-500' : percent >= 75 ? 'bg-amber-500' : 'bg-emerald-500';
+    const currentEstUsd = estimateMonthlyR2Usd(totalBytes);
+    const maxEstUsd = estimateMonthlyR2Usd(capBytes);
 
     return (
       <section
@@ -24,13 +38,15 @@ export const StorageGauge = lmount<StorageGaugeProps>(() => {
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p class="text-xs font-medium uppercase tracking-wider text-neutral-400">
-              R2 스토리지 현황 (무료 티어 10 GB 기준)
+              {isPaidTierCap
+                ? `R2 스토리지 현황 (상한 ${formatGigabytes(capBytes)} · 무료 10 GB 포함)`
+                : 'R2 스토리지 현황 (무료 티어 10 GB 기준)'}
             </p>
             <div class="mt-1 flex items-baseline gap-2">
               <span data-testid="storage-usage-text" class="text-2xl font-semibold text-white">
                 {loading && !stats
                   ? '불러오는 중...'
-                  : `${formatGigabytes(stats?.totalBytes ?? 0)} / ${formatGigabytes(stats?.freeTierBytes ?? 10 * 1024 * 1024 * 1024)}`}
+                  : `${formatGigabytes(totalBytes)} / ${formatGigabytes(displayLimitBytes)}`}
               </span>
               {stats && <span class="text-xs text-neutral-400">({percent.toFixed(1)}% 사용)</span>}
             </div>
@@ -83,16 +99,22 @@ export const StorageGauge = lmount<StorageGaugeProps>(() => {
           />
         </div>
 
-        <p class="mt-2 text-xs text-neutral-400">
+        <p data-testid="storage-cap-notice" class="mt-2 text-xs text-neutral-400">
           {isAtCap ? (
             <span class="font-medium text-rose-400">
-              무료 티어 보호 한도(9.5 GB)에 도달하여 새 업로드가 차단되어 있습니다. 기존 사진을
-              삭제해 공간을 확보해 주세요.
+              설정된 스토리지 상한({formatGigabytes(capBytes)})에 도달하여 새 업로드가 차단되어
+              있습니다. 기존 미디어를 삭제해 공간을 확보해 주세요.
+            </span>
+          ) : isPaidTierCap ? (
+            <span>
+              과금 상한 보호: {formatGigabytes(capBytes)} 도달 시 업로드 자동 차단 · 현재 예상
+              스토리지 요금 월 ${currentEstUsd.toFixed(2)} (상한 시 최대 약 ${maxEstUsd.toFixed(2)}
+              /월, 송신 트래픽 무료)
             </span>
           ) : (
             <span>
-              과금 방지 보호: 저장 용량이 9.5 GB({formatGigabytes(capBytes)})에 도달하면 업로드가
-              자동 차단됩니다.
+              과금 방지 보호: 저장 용량이 {formatGigabytes(capBytes)}에 도달하면 업로드가 자동
+              차단됩니다.
             </span>
           )}
         </p>

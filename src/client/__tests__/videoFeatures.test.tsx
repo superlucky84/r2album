@@ -15,6 +15,7 @@ import { createGalleryStore } from '../stores/galleryStore';
 import { FilterBar } from '../components/FilterBar';
 import { GalleryView } from '../components/GalleryView';
 import { PhotoFrameMode } from '../components/PhotoFrameMode';
+import { StorageGauge } from '../components/admin/StorageGauge';
 
 afterEach(() => {
   cleanup();
@@ -383,5 +384,31 @@ describe('Phase 10 mediaType filter & PhotoFrameMode muted video playback', () =
       await Promise.resolve();
     });
     expect(store.getSnapshot().filter.mediaType).toBeNull();
+  });
+
+  it('displays dynamic 50 GB storage cap and estimated monthly R2 cost in StorageGauge', () => {
+    const fiftyGiB = 50 * 1024 * 1024 * 1024;
+    const twentyGiB = 20 * 1024 * 1024 * 1024;
+    render(
+      <StorageGauge
+        loading={false}
+        stats={{
+          totalImages: 120,
+          totalPhotos: 100,
+          totalVideos: 20,
+          totalDisplayBytes: twentyGiB - 1024,
+          totalThumbBytes: 1024,
+          totalBytes: twentyGiB,
+          freeTierBytes: 10 * 1024 * 1024 * 1024,
+          storageCapBytes: fiftyGiB,
+          usageRatio: twentyGiB / fiftyGiB,
+          pendingUsers: 0,
+        }}
+      />
+    );
+
+    expect(screen.getByTestId('storage-usage-text').textContent).toBe('20.00 GB / 50.00 GB');
+    expect(screen.getByTestId('storage-cap-notice').textContent).toContain('50.00 GB');
+    expect(screen.getByTestId('storage-cap-notice').textContent).toContain('월 $');
   });
 });

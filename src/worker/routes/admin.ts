@@ -174,6 +174,15 @@ function resolveStorageHardCapBytes(raw: string | undefined): number {
   return Math.floor(parsed);
 }
 
+function formatStorageCapMessage(capBytes: number): string {
+  const gib = capBytes / (1024 * 1024 * 1024);
+  const label =
+    gib >= 1
+      ? `${gib.toFixed(gib >= 10 ? 0 : 1)} GB`
+      : `${Math.round(capBytes / (1024 * 1024))} MB`;
+  return `R2 설정 용량 상한(${label})에 도달해 업로드를 차단했습니다. 기존 미디어를 정리한 뒤 다시 시도해 주세요.`;
+}
+
 export function createAdminRoutes() {
   const admin = new Hono<AppEnv>();
 
@@ -207,6 +216,8 @@ export function createAdminRoutes() {
     const totalThumbBytes = Number(imgStats?.total_thumb_bytes ?? 0);
     const totalBytes = totalDisplayBytes + totalThumbBytes;
 
+    const gaugeLimitBytes = Math.max(storageCapBytes, R2_FREE_TIER_BYTES);
+
     const body: AdminStatsResponse = {
       totalImages: Number(imgStats?.total_images ?? 0),
       totalPhotos: Number(imgStats?.total_photos ?? 0),
@@ -216,7 +227,7 @@ export function createAdminRoutes() {
       totalBytes,
       freeTierBytes: R2_FREE_TIER_BYTES,
       storageCapBytes,
-      usageRatio: totalBytes / R2_FREE_TIER_BYTES,
+      usageRatio: totalBytes / gaugeLimitBytes,
       pendingUsers: Number(pendingRow?.count ?? 0),
     };
     return c.json(body);
@@ -305,11 +316,7 @@ export function createAdminRoutes() {
     const incomingBytes = displayBytes.byteLength + thumbBytes.byteLength;
 
     if (currentTotalBytes + incomingBytes > storageCapBytes) {
-      throw new ApiError(
-        507,
-        'STORAGE_LIMIT_EXCEEDED',
-        'R2 무료 티어 안전 용량 한도(9.5 GB)에 도달해 업로드를 차단했습니다. 기존 사진을 정리한 뒤 다시 시도해 주세요.'
-      );
+      throw new ApiError(507, 'STORAGE_LIMIT_EXCEEDED', formatStorageCapMessage(storageCapBytes));
     }
 
     if (albumId) {
@@ -432,11 +439,7 @@ export function createAdminRoutes() {
     const storageCapBytes = resolveStorageHardCapBytes(c.env.MAX_STORAGE_BYTES);
     const currentTotalBytes = await computeTrackedStorageBytes(db, id);
     if (currentTotalBytes + contentLength > storageCapBytes) {
-      throw new ApiError(
-        507,
-        'STORAGE_LIMIT_EXCEEDED',
-        'R2 무료 티어 안전 용량 한도(9.5 GB)에 도달해 업로드를 차단했습니다. 기존 미디어를 정리한 뒤 다시 시도해 주세요.'
-      );
+      throw new ApiError(507, 'STORAGE_LIMIT_EXCEEDED', formatStorageCapMessage(storageCapBytes));
     }
 
     const bodyStream = c.req.raw.body;
@@ -776,11 +779,7 @@ export function createAdminRoutes() {
 
     if (currentTotalBytes + incomingBytes > storageCapBytes) {
       await cleanupStaged();
-      throw new ApiError(
-        507,
-        'STORAGE_LIMIT_EXCEEDED',
-        'R2 무료 티어 안전 용량 한도(9.5 GB)에 도달해 업로드를 차단했습니다. 기존 미디어를 정리한 뒤 다시 시도해 주세요.'
-      );
+      throw new ApiError(507, 'STORAGE_LIMIT_EXCEEDED', formatStorageCapMessage(storageCapBytes));
     }
 
     if (albumId) {
