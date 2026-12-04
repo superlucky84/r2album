@@ -164,14 +164,16 @@ describe('LightboxModal component', () => {
     );
     expect(screen.queryByTestId('lightbox-video')).toBeNull();
 
-    // Live drag moves track transform directly
+    // Live drag moves track transform directly by pure delta px (no stacked -100% translate)
     const modal = screen.getByTestId('lightbox-modal');
     const track = screen.getByTestId('lightbox-swiper-track') as HTMLDivElement;
+    expect(track.className).toContain('-left-full');
+    expect(track.className).not.toContain('-translate-x-full');
     await act(() => {
       fireEvent.touchStart(modal, { touches: [{ clientX: 200, clientY: 100 }] });
       fireEvent.touchMove(modal, { touches: [{ clientX: 160, clientY: 102 }] });
     });
-    expect(track.style.transform).toContain('-40px');
+    expect(track.style.transform).toBe('translate3d(-40px, 0, 0)');
 
     // Short slow release snaps back without navigating
     await act(() => {

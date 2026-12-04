@@ -91,10 +91,7 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
 
     if (animate) {
       track.style.transition = `transform ${SWIPE_TRANSITION_MS}ms ${SLIDE_EASING}`;
-      track.style.transform =
-        offsetPx === 0
-          ? 'translate3d(-100%, 0, 0)'
-          : `translate3d(calc(-100% + ${Math.round(offsetPx)}px), 0, 0)`;
+      track.style.transform = `translate3d(${Math.round(offsetPx)}px, 0, 0)`;
       transitionClearTimer = setTimeout(() => {
         transitionClearTimer = null;
         if (trackRef.value) {
@@ -106,8 +103,7 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
       }, SWIPE_TRANSITION_MS + 20);
     } else {
       track.style.transition = 'none';
-      track.style.transform =
-        offsetPx === 0 ? '' : `translate3d(calc(-100% + ${Math.round(offsetPx)}px), 0, 0)`;
+      track.style.transform = offsetPx === 0 ? '' : `translate3d(${Math.round(offsetPx)}px, 0, 0)`;
     }
   };
 
@@ -116,8 +112,11 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
     if (!track) return;
     clearTransitionTimer();
     track.style.transition = 'none';
-    track.style.transform = `translate3d(calc(-100% + ${Math.round(startOffsetPx)}px), 0, 0)`;
-    // Force layout flush so the transition glides smoothly from startOffsetPx -> 0
+    track.style.transform = `translate3d(${Math.round(startOffsetPx)}px, 0, 0)`;
+    // Force style & layout flush so Safari/Chrome register the start transform before transitioning to 0
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      void window.getComputedStyle(track).transform;
+    }
     void track.getBoundingClientRect();
     setTrackTransform(0, true);
   };
@@ -538,7 +537,7 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
           <div
             ref={trackRef}
             data-testid="lightbox-swiper-track"
-            class="flex h-full w-full -translate-x-full will-change-transform"
+            class="relative -left-full flex h-full w-full will-change-transform"
           >
             <div
               data-testid="lightbox-slot-prev"
