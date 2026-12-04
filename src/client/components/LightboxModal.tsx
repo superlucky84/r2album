@@ -1,4 +1,5 @@
 import { mount, mountCallback, ref } from 'lithent';
+import { state } from 'lithent/helper';
 import type { ImageItem } from '@/shared/types';
 import { formatBytes, formatDateTime, formatDuration } from '@/client/lib/format';
 import {
@@ -31,7 +32,7 @@ interface PendingEnterAnimation {
   startOffsetPx: number;
 }
 
-export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) => {
+export const LightboxModal = mount<LightboxModalProps>((renew, initialProps) => {
   let latestProps = initialProps;
   let previousBodyOverflow: string | null = null;
   let bodyLocked = false;
@@ -39,6 +40,7 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
   let pendingEnter: PendingEnterAnimation | null = null;
   let transitionClearTimer: ReturnType<typeof setTimeout> | null = null;
   let suppressBackdropClickUntil = 0;
+  const videoControlsVisible = state<boolean>(true, renew);
 
   // Active drag state (mutates track DOM transform directly for 60fps zero-re-render dragging)
   let dragging = false;
@@ -101,6 +103,12 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
             trackRef.value.style.transform = '';
           }
         }
+        if (!videoControlsVisible.value) {
+          videoControlsVisible.value = true;
+          if (currentVideoRef.value) {
+            currentVideoRef.value.controls = true;
+          }
+        }
       }, SWIPE_TRANSITION_MS + 20);
     } else {
       track.style.transition = 'none';
@@ -156,6 +164,8 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
     }
 
     pauseCurrentVideo();
+    const targetItem = direction === 'next' ? latestProps.nextItem : latestProps.prevItem;
+    videoControlsVisible.value = targetItem?.mediaType !== 'video';
     pendingEnter = {
       targetIndex,
       startOffsetPx: computeEnterOffsetPx(direction, releaseOffsetPx, getViewportWidth()),
@@ -166,6 +176,7 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
     queueMicrotask(() => {
       if (pendingEnter && pendingEnter.targetIndex !== latestProps.currentIndex) {
         pendingEnter = null;
+        videoControlsVisible.value = true;
         setTrackTransform(0, true);
       }
     });
@@ -407,6 +418,15 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
     }
 
     if (slideItem.mediaType === 'video') {
+      const hasDims = slideItem.width > 0 && slideItem.height > 0;
+      const mediaDimProps = hasDims
+        ? {
+            width: slideItem.width,
+            height: slideItem.height,
+            style: { aspectRatio: `${slideItem.width} / ${slideItem.height}` },
+          }
+        : {};
+
       // Traffic optimization (DC-19): neighbor slots render lightweight WebP poster only;
       // only the active current slot mounts `<video>` for Range streaming.
       if (slot !== 'current') {
@@ -418,7 +438,8 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
               src={slideItem.thumbUrl}
               alt={slideItem.caption || '동영상 썸네일'}
               draggable={false}
-              class="max-h-full max-w-full select-none rounded-lg object-contain opacity-90 shadow-2xl"
+              {...mediaDimProps}
+              class="h-auto max-h-full w-auto max-w-full select-none rounded-lg bg-black object-contain opacity-90 shadow-2xl"
             />
             <span class="pointer-events-none absolute flex h-12 w-12 items-center justify-center rounded-full bg-black/70 text-lg text-white backdrop-blur-xs">
               ▶
@@ -427,18 +448,35 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
         );
       }
 
+      const showControls = videoControlsVisible.value;
       return (
-        <video
-          key={`current-video-${slideItem.id}`}
-          ref={currentVideoRef}
-          data-testid="lightbox-video"
-          src={slideItem.displayUrl}
-          poster={slideItem.thumbUrl}
-          controls
-          playsInline
-          preload="metadata"
-          class="max-h-full max-w-full rounded-lg bg-black shadow-2xl"
-        />
+        <div
+          key={`current-video-wrap-${slideItem.id}`}
+          class="relative flex max-h-full max-w-full items-center justify-center"
+        >
+          <video
+            key={`current-video-${slideItem.id}`}
+            ref={currentVideoRef}
+            data-testid="lightbox-video"
+            src={slideItem.displayUrl}
+            poster={slideItem.thumbUrl}
+            {...(showControls ? { controls: true } : {})}
+            playsInline
+            preload="metadata"
+            {...mediaDimProps}
+            class="h-auto max-h-full w-auto max-w-full rounded-lg bg-black object-contain shadow-2xl"
+          />
+          <span
+            aria-hidden="true"
+            class={
+              showControls
+                ? 'hidden'
+                : 'pointer-events-none absolute flex h-12 w-12 items-center justify-center rounded-full bg-black/70 text-lg text-white backdrop-blur-xs'
+            }
+          >
+            ▶
+          </span>
+        </div>
       );
     }
 
@@ -466,6 +504,9 @@ export const LightboxModal = mount<LightboxModalProps>((_renew, initialProps) =>
       wheelController.reset();
       preloadedUrls.clear();
       pendingEnter = null;
+      if (!videoControlsVisible.value) {
+        videoControlsVisible.value = true;
+      }
       lastRenderedIndex = props.currentIndex;
       return null;
     }

@@ -208,6 +208,9 @@ describe('LightboxModal component', () => {
 
     const videoEl = screen.getByTestId('lightbox-video') as HTMLVideoElement;
     expect(videoEl.getAttribute('src')).toBe('/api/media/video/vid-2');
+    expect(videoEl.getAttribute('width')).toBe('960');
+    expect(videoEl.getAttribute('height')).toBe('540');
+    expect(videoEl.controls).toBe(true);
     expect(screen.getByTestId('lightbox-duration').textContent).toContain('1:35');
     expect(screen.getByTestId('lightbox-size').textContent).toContain('12.0 MB');
 
